@@ -1,0 +1,29 @@
+services:
+  collector:
+    build: .
+    command: python -m btc_paper
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /app/data
+      LIVE_TRADING_ENABLED: "false"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    command: python -m btc_paper.dashboard
+    environment:
+      DATA_DIR: /app/data
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_PORT: "8741"
+      LIVE_TRADING_ENABLED: "false"
+    ports:
+      - "8741:8741"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    depends_on:
+      - collector

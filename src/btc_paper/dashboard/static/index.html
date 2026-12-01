@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BTC paper desk</title>
+<style>
+  :root {
+    --bg: #12160f;
+    --panel: #1c2418;
+    --ink: #f3ecd8;
+    --muted: #9aa58f;
+    --line: #31402c;
+    --up: #c6e27a;
+    --down: #e38972;
+    --amber: #e3b15a;
+    --chip: #283222;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.45 Georgia, "Iowan Old Style", Palatino, serif;
+  }
+  header, main { width: min(1180px, calc(100% - 28px)); margin: 0 auto; }
+  header { padding: 22px 0 8px; display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; }
+  h1 { font-size: 28px; font-weight: 500; margin: 0; letter-spacing: -0.03em; }
+  h2 { font-size: 13px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 500; }
+  .sub { color: var(--muted); margin: 6px 0 0; max-width: 62ch; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .pill { border: 1px solid var(--line); background: var(--chip); border-radius: 999px; padding: 4px 10px; font: 12px/1.3 ui-monospace, Menlo, Consolas, monospace; }
+  .pill.off { color: var(--down); border-color: #6a3a32; }
+  .pill.on { color: var(--up); }
+  .warn { color: var(--amber); }
+  .grid { display: grid; gap: 12px; }
+  .health, .markets { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin: 14px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .k { color: var(--muted); font: 11px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.08em; text-transform: uppercase; }
+  .v { font: 20px/1.2 ui-monospace, Menlo, Consolas, monospace; margin-top: 4px; }
+  .small { color: var(--muted); font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; }
+  th, td { text-align: right; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  tr.pick { cursor: pointer; }
+  tr.pick.selected { background: #26321f; }
+  .pos { color: var(--up); }
+  .neg { color: var(--down); }
+  .split { display: grid; grid-template-columns: 1.3fr 0.7fr; gap: 12px; margin: 12px 0 28px; }
+  svg { width: 100%; height: 220px; display: block; }
+  .note { color: var(--muted); font-size: 14px; }
+  .empty { color: var(--muted); padding: 18px 0; }
+  .banner { display: none; background: #4a2a24; color: #ffd2c8; padding: 8px 14px; border-radius: 8px; margin-top: 10px; }
+  @media (max-width: 800px) {
+    .split { grid-template-columns: 1fr; }
+    header { flex-direction: column; align-items: flex-start; }
+    .pills { justify-content: flex-start; }
+    .scroll { overflow-x: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>BTC paper desk</h1>
+    <p class="sub">Phase 1. Public Polymarket books, simulated taker fills, no orders. The two active strategies are the Gazi post and the fills in the wallet that post links.</p>
+    <div class="banner" id="banner">The desk lost the API. Showing the last payload.</div>
+  </div>
+  <div class="pills">
+    <span class="pill off" id="livepill">Live orders off</span>
+    <span class="pill" id="clock">—</span>
+  </div>
+</header>
+<main>
+  <section class="grid health" id="health"></section>
+  <section class="grid markets" id="markets"></section>
+  <section class="card">
+    <h2>Per strategy, per window</h2>
+    <div class="scroll"><table id="stats"><thead><tr>
+      <th>Strategy</th><th>Window</th><th>Trades</th><th>Win rate</th><th>Total P&amp;L</th><th>Today</th><th>Avg edge</th><th>Max DD</th><th>Sharpe-like</th><th>Fees</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="small" id="blurb"></p>
+  </section>
+  <section class="split">
+    <div class="card">
+      <h2>P&amp;L curve</h2>
+      <svg id="curve" viewBox="0 0 640 220"></svg>
+      <p class="small" id="sharpe"></p>
+    </div>
+    <div class="card">
+      <h2>Open paper positions</h2>
+      <div id="open"></div>
+    </div>
+  </section>
+  <section class="card" style="margin-bottom:28px">
+    <h2>Recent simulated fills</h2>
+    <div class="scroll"><table id="fills"><thead><tr>
+      <th>Time</th><th>Strategy</th><th>Side</th><th>Price</th><th>Shares</th><th>Fee</th><th>Why</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+  <section class="card" style="margin-bottom:40px">
+    <h2>What the account actually shows</h2>
+    <p class="note">@gaziozmn1 (the handle is gazio, not gaxio) posted a paid-partnership Grok Bot story: 5-minute BTC, enter with about two minutes left, buy a side only when it is 5 cents cheap after fees, never pay above 70 cents, $15 a clip, skip most windows, $10,774 in 23 days, worst day −$31. The linked profile is viniangusso. Public stats on 1 Dec 2026: about +$23,042 realized after $7,285 of fees since 5 Oct, plus about $1,158 in rebates, worst day about −$1,359, last 23 days about +$8,300. Recent fills were mostly in the first 90 seconds, often both sides, median pair near 98 cents before fees. The desk paper-trades the posted rules and that pair behavior separately, so the two stories can disagree in public.</p>
+  </section>
+</main>
+<script>
+const fmt = (n, d=2) => {
+  if (n === null || n === undefined || n === "") return "—";
+  const x = Number(n);
+  if (!Number.isFinite(x)) return "—";
+  return x.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+};
+const money = (n) => {
+  if (n === null || n === undefined || n === "") return "—";
+  const x = Number(n);
+  if (!Number.isFinite(x)) return "—";
+  const sign = x > 0 ? "+" : "";
+  return sign + x.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+const cls = (n) => Number(n) > 0 ? "pos" : Number(n) < 0 ? "neg" : "";
+let selected = "gazi_wallet|all";
+let last = null;
+
+function draw(points) {
+  const svg = document.getElementById("curve");
+  svg.innerHTML = "";
+  if (!points || points.length < 2) {
+    svg.innerHTML = '<text x="20" y="110" fill="#9aa58f" font-family="Georgia" font-size="16">No settled paper trades in this row yet.</text>';
+    return;
+  }
+  const ys = points.map(p => Number(p.equity));
+  const min = Math.min(0, ...ys), max = Math.max(0, ...ys);
+  const span = (max - min) || 1;
+  const w = 640, h = 220, pad = 16;
+  const coords = ys.map((y, i) => {
+    const x = pad + (i / (ys.length - 1)) * (w - pad * 2);
+    const py = h - pad - ((y - min) / span) * (h - pad * 2);
+    return [x, py];
+  });
+  const zero = h - pad - ((0 - min) / span) * (h - pad * 2);
+  const d = coords.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  svg.innerHTML =
+    `<line x1="${pad}" y1="${zero}" x2="${w-pad}" y2="${zero}" stroke="#31402c"/>` +
+    `<path d="${d}" fill="none" stroke="#e3b15a" stroke-width="2"/>`;
+}
+
+function render(data) {
+  last = data;
+  document.getElementById("clock").textContent = (data.now || "").replace("T", " ").replace("+00:00", " UTC");
+  const pill = document.getElementById("livepill");
+  pill.textContent = "Live orders off";
+  pill.className = "pill off";
+  const health = document.getElementById("health");
+  const bits = [
+    ["Snapshots / min", data.snapshots_per_minute],
+    ["Risk limits", data.risk.enabled ? "on" : "off"],
+    ["Kill switch", data.risk.kill_switch ? "ON" : "off"],
+  ];
+  health.innerHTML = (data.health || []).map(h => `
+    <div class="card"><div class="k">${h.component}</div>
+    <div class="v ${h.status === "ok" ? "pos" : "neg"}">${h.status}</div>
+    <div class="small">${h.detail || ""} · ${h.age_s ?? "—"}s</div></div>`).join("") +
+    bits.map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+  const markets = document.getElementById("markets");
+  if (!data.markets.length) {
+    markets.innerHTML = '<div class="card"><div class="k">Markets</div><div class="empty">Waiting for the collector to see a live 5m or 15m window.</div></div>';
+  } else {
+    markets.innerHTML = data.markets.map(m => `
+      <div class="card">
+        <div class="k">${m.duration} · ${m.tte == null ? "" : Math.max(0, m.tte).toFixed(0) + "s left"}</div>
+        <div class="v">${m.title || m.slug}</div>
+        <div class="small">
+          beat ${fmt(m.price_to_beat, 2)} · spot ${fmt(m.spot, 2)} ${m.spot_source || ""}<br>
+          basis ${m.basis == null ? "—" : money(m.basis)} · twap ${fmt(m.spot_twap, 2)}<br>
+          Up ${fmt(m.up_bid, 2)} / ${fmt(m.up_ask, 2)} (${fmt(m.up_ask_sz, 0)} sh)<br>
+          Down ${fmt(m.down_bid, 2)} / ${fmt(m.down_ask, 2)} (${fmt(m.down_ask_sz, 0)} sh)<br>
+          fee ${m.fee_rate} · lookback ${m.lookback}s · book ${m.book_age_s ?? "—"}s
+        </div>
+      </div>`).join("");
+  }
+
+  const body = document.querySelector("#stats tbody");
+  body.innerHTML = data.groups.map(g => {
+    const key = g.strategy + "|" + g.duration;
+    const wr = g.win_rate == null ? "—" : (g.win_rate * 100).toFixed(0) + "%";
+    const sh = g.sharpe == null ? "—" : Number(g.sharpe).toFixed(2);
+    return `<tr class="pick ${key === selected ? "selected" : ""}" data-key="${key}">
+      <td>${g.label}</td><td>${g.duration}</td><td>${g.trades}</td><td>${wr}</td>
+      <td class="${cls(g.total_pnl)}">${money(g.total_pnl)}</td>
+      <td class="${cls(g.today_pnl)}">${money(g.today_pnl)}</td>
+      <td>${g.avg_edge == null ? "—" : fmt(g.avg_edge, 3)}</td>
+      <td>${fmt(g.max_drawdown)}</td><td>${sh}</td>
+      <td>${fmt(g.fees)}</td></tr>`;
+  }).join("");
+  body.querySelectorAll("tr").forEach(tr => tr.onclick = () => { selected = tr.dataset.key; render(data); });
+  const group = data.groups.find(g => g.strategy + "|" + g.duration === selected) || data.groups[0];
+  document.getElementById("blurb").textContent = group ? group.blurb : "";
+  draw(group ? group.curve : []);
+  document.getElementById("sharpe").textContent = group ? "Sharpe-like is mean daily P&L / stdev × √365. " + group.sharpe_note + "." : "";
+
+  const open = document.getElementById("open");
+  if (!data.open_positions.length) {
+    open.innerHTML = '<div class="empty">No open paper positions.</div>';
+  } else {
+    open.innerHTML = data.open_positions.map(p => `
+      <div style="margin-bottom:10px">
+        <div>${p.strategy} · ${p.duration} · ${p.outcome} · ${fmt(p.size, 1)} @ ${fmt(p.avg_price, 3)}</div>
+        <div class="small">${p.title || ""}<br>mark ${p.mark == null ? "—" : money(p.mark)} · ${p.reason || ""}</div>
+      </div>`).join("");
+  }
+  const fills = document.querySelector("#fills tbody");
+  if (!data.recent.length) {
+    fills.innerHTML = '<tr><td colspan="7" class="empty">No simulated fills yet. The wallet rule only opens a leg at 49¢ or cheaper. The posted rule only fires with about two minutes left and 5 cents of edge.</td></tr>';
+  } else {
+    fills.innerHTML = data.recent.map(f => `<tr>
+      <td>${new Date(f.ts_ms).toISOString().slice(11, 19)}</td>
+      <td>${f.strategy}</td><td>${f.outcome}</td><td>${fmt(f.price, 3)}</td>
+      <td>${fmt(f.size, 1)}</td><td>${fmt(f.fee, 4)}</td><td>${f.reason || ""}</td>
+    </tr>`).join("");
+  }
+}
+
+async function tick() {
+  try {
+    const res = await fetch("/api/desk", { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    render(await res.json());
+    document.getElementById("banner").style.display = "none";
+  } catch (err) {
+    document.getElementById("banner").style.display = "block";
+    if (last) render(last);
+  }
+}
+tick();
+setInterval(tick, 4000);
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: btc-paper
+Version: 0.1.0
+Summary: Phase 1 paper desk for Polymarket BTC 5m and 15m up/down markets.
+Requires-Python: >=3.11
+Requires-Dist: fastapi>=0.115
+Requires-Dist: uvicorn>=0.32
+Requires-Dist: httpx>=0.27
+Requires-Dist: websockets>=13
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"

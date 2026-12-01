@@ -1,3 +1,187 @@
-# New repo
+# BTC paper desk
 
-This repo was created by a Cursor cloud agent.
+Phase 1 of a Polymarket BTC up/down desk. It watches the live 5-minute and
+15-minute markets, stores the book and a public BTC print, and paper-trades
+two rules taken from the @gaziozmn1 post and from the wallet that post links.
+It does not place orders and it does not need a private key.
+
+## What it does
+
+- Finds the current BTC 5m and 15m windows from the public Gamma API.
+  Slugs are `btc-updown-5m-<unix>` and `btc-updown-15m-<unix>`, aligned to UTC.
+- Reads both outcome books from the CLOB REST API and the public market
+  websocket (`wss://ws-subscriptions-clob.polymarket.com/ws/market`).
+- Stores top-of-book snapshots, Gamma's price to beat and final price, and
+  resolutions in SQLite.
+- Paper-trades as a taker: the fill is the next snapshot after a latency,
+  walking the asks, refusing size that is not there, and charging the fee.
+- Replays those snapshots with `python -m btc_paper.backtest`.
+- Serves a desk on port 8741.
+
+## The account, and why there are two strategies
+
+The handle is [@gaziozmn1](https://x.com/gaziozmn1) (Gazi), not `@gaxiozmn1`.
+The Grok Bot post is marked as a paid partnership. It says a 5-minute BTC bot
+waits until about two minutes are left, buys a side only when it is 5 cents
+cheap after fees, never pays above 70 cents, stakes $15, skips most windows,
+made $10,774 in 23 days, and lost $31 on its worst day. It links
+`polymarket.com/@viniangus`.
+
+That profile resolves to **viniangusso**, proxy
+`0x03b4c58b1bb31007cb97e2c8f2216d33c805d29c`. Public Data API v2 on
+1 Dec 2026:
+
+| Claim in the post | Wallet |
+| --- | --- |
+| +$10,774 in 23 days | +$23,042 realized since 5 Oct 2026, after $7,285 of fees. Last 23 days were about +$8,300. |
+| Worst day −$31 | Worst day about −$1,359. |
+| 6,692 trades | 6,080 position rows, 26,220 fills. |
+| Enter with ~2 minutes left | Of 300 recent entries, 193 were in the first 90 seconds of the window. |
+| Never pay above 70¢ | Recent averages run from under 20¢ through the 80s. |
+| One cheap side | 85 of those markets held both Up and Down. Median pair price about 98¢. |
+
+The wallet is a real, profitable 5-minute BTC account. The post's rules are
+not what the recent fills do. Rebates on the account are about $1,158, so
+unlike some larger bots this one is not mostly a rebate story. Trading P&L
+after fees is the bulk of the result. A recent 400-position slice was about
+flat to slightly down, so the life-to-date number is not a promise about
+next week.
+
+The desk runs both, on paper:
+
+- **Posted rules** (`gazi_posted`). 5-minute markets only, between 90 and 150
+  seconds left. Buy the side whose model probability beats the ask by at least
+  5 cents after the taker fee. Never pay above 70 cents. One clip of $15.
+  Hold to the resolution. This is the post.
+- **Wallet pairs** (`gazi_wallet`). In the first 20–100 seconds, buy 10 shares
+  of a side offered at 49 cents or less. Later, buy the other side only when
+  the all-in average (price plus taker fee) of the pair is 97 cents or less.
+  Cap 50 shares a side. Until the second leg exists, the position is just a
+  directional bet and can lose. This is the shape of the linked wallet, not a
+  copy of its orders.
+- **Do nothing.** A zero line, so a quiet market is not mistaken for an edge.
+
+The probability model used by the posted rule is a zero-drift normal on the
+distance between an exchange proxy and Gamma's price to beat. It is a filter,
+not a claim that the model is right.
+
+## Fees, settlement, and who can trade
+
+Live market objects on 1 Dec 2026 had `feeSchedule.rate = 0.05`, exponent 1,
+`takerOnly: true`, and `feeType: crypto_btc_5m_15m_fees`. That matches
+[Polymarket's fee page](https://docs.polymarket.com/trading/fees):
+
+```
+fee = shares × 0.05 × price × (1 − price)
+```
+
+At 50 cents, 100 shares cost $1.25. The CLOB field `base_fee: 1000` was the
+same on these tokens and on other fee tiers; it means fees are enabled, not
+that the rate is 10%. Makers pay zero. This simulator is a taker and does
+**not** credit maker or taker rebates. Older writeups that use a 0.07 crypto
+rate are behind the current schedule.
+
+Both the 5-minute and the 15-minute BTC markets currently resolve on
+Chainlink's BTC/USD **60-second TWAP**
+(`https://data.chain.link/streams/btc-usd-twap-60s-streams`). Up wins when the
+ending TWAP is greater than or equal to the starting TWAP. Gamma publishes
+those two numbers as `eventMetadata.priceToBeat` and `finalPrice`. The public
+RTDS price topics now return HTTP 400 and point at PolyBolt, which requires
+CLOB credentials and a Chainlink API key. This desk does not have those, so
+the path *during* the window is a Coinbase (or Kraken) print and a 60-second
+average of that print. That is not the settlement price. Binance's public
+REST API returned HTTP 451 from this machine.
+
+The event payload is marked `restricted: true`. Polymarket International
+prohibits US persons. Polymarket US is a different exchange with a different
+fee schedule. Phase 1 only reads public data. It does not bypass a geo block,
+and the live module will not grow one.
+
+A $15 taker fits the touch we saw (often a cent wide, a few hundred shares).
+The post's "$170 on a strong signal" would walk that book. Minimum size on
+these markets was 5 shares.
+
+## Run it
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+
+# terminal 1 — collector and paper loop
+python -m btc_paper
+
+# terminal 2 — desk
+python -m btc_paper.dashboard
+```
+
+Open [http://127.0.0.1:8741](http://127.0.0.1:8741).
+
+Or, from the repo root:
+
+```bash
+docker compose up --build
+```
+
+The desk is published on port 8741. SQLite lives in `./data/paper.sqlite`.
+Snapshots are kept for 14 days (`SNAPSHOT_RETENTION_HOURS`). Copy `.env.example`
+to `.env` if you want to change ports, stake, or latency. Leave
+`LIVE_TRADING_ENABLED` false.
+
+Replay what has been recorded:
+
+```bash
+python -m btc_paper.backtest
+python -m btc_paper.backtest --strategy gazi_wallet
+```
+
+Backtests write a separate `run_id` (`backtest-...`) into the same database.
+The desk shows the live run.
+
+## Add a strategy
+
+1. Add a class in `src/btc_paper/strategies.py` with `name`, `label`,
+   `repeatable`, and `decide(view) -> list[Intent]`.
+2. `decide` may only use the `MarketView`. No network, no clock of its own.
+3. Register it in `build_strategies`.
+4. Cover the rule with a test that builds a `MarketView` by hand.
+
+`repeatable = False` means one attempt per market. The wallet strategy is
+repeatable because it legs into a pair; it keeps its own cooldown.
+
+## Live trading is not implemented
+
+`src/btc_paper/live.py` raises before any client is constructed. Setting
+`LIVE_TRADING_ENABLED=true` still raises `NotImplementedError`. A later phase
+would use `polymarket-client` (`AsyncSecureClient`) or `py-clob-client-v2`,
+with `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER`, and
+`POLYMARKET_SIGNATURE_TYPE` supplied in the environment. A Chainlink key is
+only needed for the official TWAP stream. None of those belong in the repo.
+
+Risk limits (`MAX_STAKE_USDC`, `MAX_DAILY_LOSS_USDC`, `KILL_SWITCH`, and a
+pause after 3 losing days) exist and default to off, which is what phase 1
+asked for. Turn on `RISK_LIMITS_ENABLED` when you want the paper loop to
+obey them. They do not enable live orders.
+
+## What the simulation leaves out
+
+- Fills use the next stored book after the latency, not a queue. With
+  one-second snapshots, a 250 ms latency still fills on the following
+  snapshot, about a second later. If that book has moved through the limit,
+  the order is rejected.
+- There is no queue position, no partial cancel inside the second, and no
+  extra impact beyond the recorded size. Stored depth is the top 8 levels.
+- Taker fees are charged. Rebates are not. A maker who rests below the ask
+  pays nothing and can earn a rebate; this desk does not pretend to be that
+  maker. Copying a maker account as a taker is a different, usually worse, trade.
+- The posted-rule model uses an exchange print against a Chainlink open.
+  A few tens of dollars of basis is normal and will invent or hide the
+  "only $10 from the open" situation the post describes.
+- A pair that never gets its second leg is a directional position. The
+  wallet's losing days are real. A green backtest on a few hours is noise.
+  The Sharpe figure on the desk is daily P&L over its standard deviation,
+  annualized, and it stays blank until there are two different days.
+- Nothing here is a recommendation to trade. The point of the desk is to
+  watch, in public data, whether either rule still has anything left after
+  the spread and the fee.
