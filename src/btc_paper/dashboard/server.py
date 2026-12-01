@@ -271,6 +271,7 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
             "version": info.get("version") or getattr(strategy, "version", ""),
             "status": info.get("status", getattr(strategy, "status", "paper")),
             "thesis": (info.get("thesis") or getattr(strategy, "blurb", "") or "").strip(),
+            "blurb": (getattr(strategy, "blurb", "") or "").strip(),
             "state": state,
             "trades": summary.trades,
             "wins": summary.wins,

@@ -3,67 +3,95 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>BTC paper desk</title>
+<title>Paper terminal</title>
 <style>
   :root {
-    --bg: #10140e;
-    --panel: #1a2216;
-    --panel-2: #222b1c;
-    --ink: #f4efe2;
-    --muted: #a3ad98;
-    --line: #31402c;
-    --up: #c6e27a;
-    --down: #e38972;
-    --amber: #e6c36a;
-    --watch: #8eb4d4;
+    --bg: #07060d;
+    --panel: #100c18;
+    --ink: #f4eefe;
+    --muted: #8d7ea6;
+    --line: #3a2454;
+    --mag: #ff4fd8;
+    --green: #3dff9a;
+    --red: #ff5d73;
+    --amber: #ffc14d;
+    --blue: #7eb6ff;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 "Iowan Old Style", Palatino, Georgia, serif; }
-  header, main { width: min(1100px, calc(100% - 28px)); margin: 0 auto; }
-  header { padding: 22px 0 6px; display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
-  h1 { font-size: 32px; font-weight: 500; letter-spacing: -0.03em; margin: 0; }
-  .lede { color: var(--muted); margin: 6px 0 0; max-width: 62ch; }
-  nav { display: flex; gap: 8px; flex-wrap: wrap; }
-  nav a { color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font: 13px/1 ui-monospace, Menlo, Consolas, monospace; }
-  nav a.on { color: #1a160c; background: var(--amber); border-color: var(--amber); }
-  .pill { border: 1px solid #6a3a32; color: var(--down); border-radius: 999px; padding: 6px 12px; font: 12px ui-monospace, Menlo, Consolas, monospace; }
-  .strip { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
-  .chip { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 140px; flex: 1; }
-  .k { color: var(--muted); font: 11px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; }
-  .v { font: 18px/1.2 ui-monospace, Menlo, Consolas, monospace; margin-top: 4px; }
-  .board { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
-  .card h2 { margin: 0; font-size: 22px; font-weight: 500; }
-  .card h2 a { color: inherit; text-decoration: none; }
-  .thesis { color: var(--muted); margin: 6px 0 12px; min-height: 2.8em; }
-  .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
-  .pnl { font: 28px/1 ui-monospace, Menlo, Consolas, monospace; }
-  .state { font: 12px ui-monospace, Menlo, Consolas, monospace; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); }
-  .state.in { color: var(--amber); border-color: #6d5a2c; }
-  .state.watch { color: var(--watch); }
-  .state.results { color: var(--up); }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); }
+  body { font: 14px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; min-height: 100vh; }
+  a { color: inherit; text-decoration: none; }
+  header {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 10px 16px; background: #0c0912;
+    border-bottom: 1px solid var(--mag);
+    box-shadow: 0 0 24px rgba(255, 79, 216, 0.18);
+  }
+  .mark { color: #140816; background: var(--mag); font-weight: 700; padding: 4px 7px; border-radius: 4px; letter-spacing: 0.04em; }
+  .title { color: var(--mag); letter-spacing: 0.08em; }
+  .title span { color: var(--muted); }
+  nav { display: flex; gap: 14px; margin-left: 8px; }
+  nav a { color: var(--muted); letter-spacing: 0.06em; }
+  nav a.on { color: var(--ink); border-bottom: 2px solid var(--mag); padding-bottom: 2px; }
+  .spacer { flex: 1; }
+  .stat { text-align: right; }
+  .stat b { display: block; color: var(--muted); font-weight: 500; font-size: 10px; letter-spacing: 0.12em; }
+  .stat strong { font-size: 16px; font-weight: 600; }
+  .off { color: var(--red); border: 1px solid var(--red); border-radius: 4px; padding: 4px 8px; letter-spacing: 0.08em; }
+  main { padding: 14px 16px 28px; }
+  .tape {
+    display: flex; gap: 18px; overflow: hidden; white-space: nowrap;
+    border: 1px solid var(--line); background: #0c0a12; padding: 7px 12px; margin-bottom: 12px;
+    color: var(--muted);
+  }
+  .tape b { color: var(--green); font-weight: 600; }
+  .rows { display: flex; flex-direction: column; gap: 8px; }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(220px, 280px) minmax(240px, 1.4fr) 110px 120px minmax(220px, 1fr);
+    gap: 14px; align-items: center;
+    background: linear-gradient(90deg, #140e1c 0%, #0d0b12 100%);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--mag);
+    padding: 12px 14px;
+  }
+  .row:hover { border-color: #6a3a86; }
+  .name { font-size: 15px; letter-spacing: 0.04em; }
+  .state { display: inline-block; margin-top: 4px; font-size: 11px; letter-spacing: 0.12em; color: var(--blue); }
+  .state.in { color: var(--mag); }
+  .state.results { color: var(--green); }
   .state.control { color: var(--muted); }
-  .pos { color: var(--up); } .neg { color: var(--down); } .muted { color: var(--muted); font-size: 14px; }
-  ul.holds { list-style: none; padding: 0; margin: 10px 0 0; }
-  ul.holds li { border-top: 1px solid var(--line); padding: 7px 0; font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; }
-  table { width: 100%; border-collapse: collapse; font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; }
+  .thesis { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pnl { font-size: 22px; font-weight: 650; }
+  .pos { color: var(--green); } .neg { color: var(--red); }
+  .k { color: var(--muted); font-size: 10px; letter-spacing: 0.12em; }
+  .hold { color: var(--ink); }
+  .page h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.14em; color: var(--mag); font-weight: 600; }
+  .panel { border: 1px solid var(--line); background: var(--panel); padding: 14px; }
+  table { width: 100%; border-collapse: collapse; }
   th, td { text-align: right; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th:first-child, td:first-child, td.left { text-align: left; }
-  th { color: var(--muted); font-weight: 500; }
-  .scroll { overflow-x: auto; }
-  @media (max-width: 800px) { .board { grid-template-columns: 1fr; } h1 { font-size: 26px; } }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; letter-spacing: 0.08em; }
+  @media (max-width: 980px) {
+    .row { grid-template-columns: 1fr 1fr; }
+    .thesis, .hold { grid-column: 1 / -1; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1>BTC paper desk</h1>
-    <p class="lede" id="lede">Every strategy below is running on the same live books.</p>
-    <nav id="nav"></nav>
-  </div>
-  <span class="pill">Live orders off</span>
+  <div class="mark">P1</div>
+  <div class="title">PAPER <span>// BTC 5m · 15m</span></div>
+  <nav id="nav"></nav>
+  <div class="spacer"></div>
+  <div class="stat" id="spot"><b>BTC SPOT</b><strong>—</strong></div>
+  <div class="stat" id="m5"><b>5m UP / DOWN</b><strong>—</strong></div>
+  <div class="stat" id="m15"><b>15m UP / DOWN</b><strong>—</strong></div>
+  <div class="stat" id="clock"><b>UTC</b><strong>—</strong></div>
+  <div class="off">ORDERS OFF</div>
 </header>
-<main id="app"><p class="muted">Loading.</p></main>
+<main id="app"></main>
 <script>
 const metaToken = document.querySelector('meta[name="desk-token"]');
 if (metaToken && metaToken.content) sessionStorage.setItem("desk", metaToken.content);
@@ -73,14 +101,19 @@ let path = location.pathname;
 const money = (n) => {
   const x = Number(n);
   if (!Number.isFinite(x)) return "—";
-  return (x > 0 ? "+" : "") + x.toFixed(2);
+  const sign = x > 0 ? "+" : "";
+  return sign + "$" + x.toFixed(2);
 };
-const pct = (n) => n == null ? "—" : Math.round(n * 100) + "%";
-const when = (ms) => ms ? new Date(ms).toISOString().slice(11, 16) + " UTC" : "";
+const when = (ms) => ms ? new Date(ms).toISOString().slice(11, 16) : "";
+function tickClock() {
+  const el = document.querySelector("#clock strong");
+  if (el) el.textContent = new Date().toISOString().slice(11, 19);
+}
+setInterval(tickClock, 1000);
 
 function drawNav() {
   document.getElementById("nav").innerHTML = [
-    ["/", "All strategies"], ["/review", "Scorecard"], ["/approvals", "Approvals"], ["/research", "Research"]
+    ["/", "STRATEGIES"], ["/review", "SCORECARD"], ["/approvals", "APPROVALS"], ["/research", "RESEARCH"]
   ].map(([href, label]) => `<a class="${path === href ? "on" : ""}" href="${href}">${label}</a>`).join("");
 }
 drawNav();
@@ -105,92 +138,99 @@ async function get(url) {
   return response.json();
 }
 
-function table(headers, rows) {
-  return `<div class="scroll"><table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+function paintMarkets(data) {
+  const live = (data.markets || []).filter(m => m.tte != null && m.tte >= 0);
+  const spot = live.find(m => m.spot);
+  const s = document.querySelector("#spot strong");
+  if (s) s.textContent = spot && spot.spot ? "$" + Number(spot.spot).toLocaleString(undefined, {maximumFractionDigits: 0}) : "—";
+  for (const dur of ["5m", "15m"]) {
+    const m = live.find(x => x.duration === dur && x.tte > 0);
+    const el = document.querySelector(dur === "5m" ? "#m5 strong" : "#m15 strong");
+    if (!el) continue;
+    el.textContent = m ? `${m.up_ask || "—"} / ${m.down_ask || "—"} · ${Math.max(0, m.tte).toFixed(0)}s` : "—";
+  }
+  tickClock();
 }
 
-function card(r) {
-  const pnlClass = r.trades ? (Number(r.total_pnl) < 0 ? "neg" : "pos") : "muted";
-  const pnl = r.trades ? money(r.total_pnl) : "No result yet";
-  const stateClass = r.state === "in a trade" ? "in" : r.state === "watching" ? "watch" : r.state === "has results" ? "results" : "control";
-  const judge = r.trades < 15 ? "Too few settled markets to judge." : (r.win_ci ? `Win rate ${pct(r.win_rate)}, likely between ${pct(r.win_ci[0])} and ${pct(r.win_ci[1])}.` : "");
-  const holds = (r.open || []).map(p => `<li>${p.outcome} · ${Number(p.size).toFixed(1)} shares @ ${Number(p.avg_price).toFixed(2)}<br><span class="muted">${(p.title || "").replace("Bitcoin Up or Down - ", "")}</span></li>`).join("");
-  const more = r.open_count > (r.open || []).length ? `<li class="muted">${r.open_count - r.open.length} more open</li>` : "";
-  const last = r.last_order ? `Last order ${when(r.last_order.ts_ms)} · ${r.last_order.status}<br>${r.last_order.reason || ""}` : "No order yet. It is still watching this book.";
-  return `<article class="card">
-    <div class="row"><h2><a href="/s/${r.strategy}">${r.label}</a></h2><span class="state ${stateClass}">${r.state}</span></div>
-    <p class="thesis">${r.thesis || ""}</p>
-    <div class="row"><div class="pnl ${pnlClass}">${pnl}</div><div class="muted">${r.trades} settled</div></div>
-    <p class="muted">${judge}</p>
-    ${holds ? `<ul class="holds">${holds}${more}</ul>` : `<p class="muted">${last}</p>`}
-  </article>`;
+function strategyRow(r) {
+  const stateClass = r.state === "in a trade" ? "in" : r.state === "has results" ? "results" : r.state === "control" ? "control" : "";
+  const pnlClass = !r.trades ? "" : Number(r.total_pnl) < 0 ? "neg" : "pos";
+  const pnl = r.trades ? money(r.total_pnl) : "—";
+  const holds = (r.open || []).slice(0, 2).map(p => `${p.outcome} ${Number(p.size).toFixed(0)} @ ${Number(p.avg_price).toFixed(2)}`).join(" · ");
+  const extra = r.open_count > 2 ? ` · +${r.open_count - 2}` : "";
+  const waiting = r.state === "control" ? "Does not trade. This row stays at zero so the others have a comparison." : (r.last_order ? r.last_order.reason : "Watching the live book. No setup yet.");
+  const note = holds ? holds + extra : waiting;
+  const line = r.blurb || r.thesis || "";
+  return `<a class="row" href="/s/${r.strategy}">
+    <div><div class="name">${r.label}</div><div class="state ${stateClass}">${r.state.toUpperCase()}</div></div>
+    <div class="thesis">${line}</div>
+    <div><div class="k">SETTLED</div><div>${r.trades}</div></div>
+    <div><div class="k">P&L</div><div class="pnl ${pnlClass}">${pnl}</div></div>
+    <div class="hold"><div class="k">${holds ? "OPEN" : "LAST"}</div>${note}</div>
+  </a>`;
 }
 
 async function desk() {
   const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
   if (!data || !board) return;
-  const live = (data.markets || []).filter(m => m.tte != null && m.tte > 0 && m.tte < (m.duration === "15m" ? 900 : 300) + 5);
-  const chips = live.map(m => `<div class="chip"><div class="k">${m.duration} · ${Math.max(0, m.tte).toFixed(0)}s left</div><div class="v">Up ${m.up_ask || "—"} · Down ${m.down_ask || "—"}</div><div class="muted">${m.spot ? "BTC " + Number(m.spot).toFixed(0) : "spot —"} · beat ${m.price_to_beat ? Number(m.price_to_beat).toFixed(0) : "—"}</div></div>`).join("");
-  const health = (data.health || []).filter(h => ["gamma", "clob", "spot", "paper"].includes(h.component));
-  const healthLine = health.map(h => `${h.component} ${h.status}`).join(" · ");
-  const inTrade = board.rows.filter(r => r.state === "in a trade").length;
-  const watching = board.rows.filter(r => r.state === "watching").length;
-  document.getElementById("lede").textContent = `${board.rows.length} strategies are on every tick. ${inTrade} are in a trade. ${watching} are watching for their setup.`;
+  paintMarkets(data);
+  const fills = (data.recent || []).slice(0, 8).map(f => `${f.strategy} ${f.outcome} @ ${f.price}`).join("   ·   ");
   document.getElementById("app").innerHTML = `
-    <div class="strip">
-      ${chips || '<div class="chip"><div class="k">Markets</div><div class="v">Waiting for a window</div></div>'}
-      <div class="chip"><div class="k">Collector</div><div class="v">${data.snapshots_per_minute}/min</div><div class="muted">${healthLine}</div></div>
-    </div>
-    <section class="board">${board.rows.map(card).join("")}</section>`;
+    <div class="tape"><b>PAPER FILLS</b> ${fills || "none yet"}</div>
+    <div class="rows">${board.rows.map(strategyRow).join("")}</div>`;
+}
+
+function table(headers, rows) {
+  return `<div class="panel page"><table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
 async function strategy() {
   const name = path.split("/")[2];
   const data = await get("/api/strategy/" + encodeURIComponent(name));
   if (!data) return;
-  if (data.error) { document.getElementById("app").innerHTML = "<p>Unknown strategy.</p>"; return; }
   const s = data.strategy;
-  const fills = table(["Time", "Side", "Price", "Shares", "Fee", "Why"],
-    (data.fills || []).map(f => `<tr><td>${when(f.ts_ms)}</td><td>${f.outcome}</td><td>${f.price}</td><td>${Number(f.size).toFixed(1)}</td><td>${f.fee}</td><td class="left">${f.reason || ""}</td></tr>`));
-  document.getElementById("app").innerHTML = `<section class="card"><p class="k">${s.status} · version ${s.version}</p><h2>${s.name}</h2><p>${s.thesis || ""}</p></section><section class="card"><h2>Fills</h2>${fills || '<p class="muted">No fills yet.</p>'}</section>`;
+  const fills = (data.fills || []).map(f => `<tr><td>${when(f.ts_ms)}</td><td>${f.outcome}</td><td>${f.price}</td><td>${Number(f.size).toFixed(1)}</td><td>${f.fee}</td><td class="left">${f.reason || ""}</td></tr>`).join("");
+  document.getElementById("app").innerHTML = `<div class="panel page"><h2>${s.name}</h2><p>${s.thesis || ""}</p></div>` + table(
+    ["Time", "Side", "Price", "Shares", "Fee", "Why"],
+    fills ? [fills] : [`<tr><td colspan="6">No fills yet.</td></tr>`]
+  );
 }
 
 async function approvals() {
   const data = await get("/api/approvals");
   if (!data) return;
-  document.getElementById("app").innerHTML = `<section class="card"><h2>Approvals</h2><p class="muted">Every paper order is checked against the stake cap, the daily loss cap, and the losing-day pause.</p>${table(
-    ["Time", "Strategy", "Decision", "Why the limit said that", "Signal"],
-    (data.rows||[]).map(r => `<tr><td>${when(r.ts_ms)}</td><td class="left">${r.strategy}</td><td class="${r.approved?"pos":"neg"}">${r.approved?"approved":"rejected"}</td><td class="left">${r.limit_reason||""}</td><td class="left">${r.signal_reason||""}</td></tr>`)
-  )}</section>`;
+  document.getElementById("app").innerHTML = table(
+    ["Time", "Strategy", "Decision", "Limit", "Signal"],
+    (data.rows || []).map(r => `<tr><td>${when(r.ts_ms)}</td><td>${r.strategy}</td><td class="${r.approved ? "pos" : "neg"}">${r.approved ? "approved" : "rejected"}</td><td class="left">${r.limit_reason || ""}</td><td class="left">${r.signal_reason || ""}</td></tr>`)
+  );
 }
 
 async function research() {
   const data = await get("/api/research");
   if (!data) return;
-  document.getElementById("app").innerHTML = `<section class="card"><h2>Research log</h2>${(data.rows||[]).map(r => `<p><span class="muted">${when(r.ts_ms)}</span><br>${r.body}</p>`).join("") || '<p class="muted">No notes yet.</p>'}</section>`;
+  document.getElementById("app").innerHTML = `<div class="panel page"><h2>RESEARCH</h2>${(data.rows || []).map(r => `<p><span class="k">${when(r.ts_ms)}</span><br>${r.body}</p>`).join("") || "<p>No notes yet.</p>"}</div>`;
 }
 
 async function review() {
   const data = await get("/api/review");
   if (!data || !data.scorecard) {
-    document.getElementById("app").innerHTML = '<section class="card"><h2>Scorecard</h2><p class="muted">The reviewer has not written one yet.</p></section>';
+    document.getElementById("app").innerHTML = `<div class="panel page"><h2>SCORECARD</h2><p>Not written yet.</p></div>`;
     return;
   }
   const card = data.scorecard;
-  document.getElementById("app").innerHTML = `<section class="card"><h2>Scorecard</h2><p class="muted">Updated ${when(card.ts_ms)}. Under 15 settled markets, the verdict stays "too early." Nothing is retired automatically.</p>${table(
+  document.getElementById("app").innerHTML = table(
     ["Strategy", "Verdict", "Settled", "P&L", "Note"],
-    (card.rows||[]).map(r => `<tr><td class="left"><a href="/s/${r.strategy}">${r.strategy}</a></td><td>${r.verdict}</td><td>${r.trades}</td><td class="${r.total_pnl<0?"neg":"pos"}">${money(r.total_pnl)}</td><td class="left">${r.suggestion}</td></tr>`)
-  )}</section>`;
+    (card.rows || []).map(r => `<tr><td><a href="/s/${r.strategy}">${r.strategy}</a></td><td>${r.verdict}</td><td>${r.trades}</td><td class="${r.total_pnl < 0 ? "neg" : "pos"}">${money(r.total_pnl)}</td><td class="left">${r.suggestion}</td></tr>`)
+  );
 }
 
 const pages = {"/": desk, "/approvals": approvals, "/research": research, "/review": review};
 function show() {
-  (pages[path] || (path.startsWith("/s/") ? strategy : desk))().catch((err) => {
-    document.getElementById("app").innerHTML = `<p class="neg">The desk could not load (${err}).</p>`;
-  });
+  const run = pages[path] || (path.startsWith("/s/") ? strategy : desk);
+  run().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel">Could not load (${err}).</div>`; });
 }
 show();
-setInterval(() => { if (path === "/") desk().catch(() => {}); }, 8000);
+setInterval(() => { if (path === "/") desk().catch(() => {}); }, 4000);
 </script>
 </body>
 </html>
