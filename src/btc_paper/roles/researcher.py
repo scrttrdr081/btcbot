@@ -84,7 +84,7 @@ def main() -> None:
                 log.info("%s", body)
         except Exception:
             log.exception("research scan failed")
-        time.sleep(300)
+        time.sleep(120)
 
 
 if __name__ == "__main__":

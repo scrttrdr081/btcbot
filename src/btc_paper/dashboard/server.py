@@ -288,7 +288,11 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
         info = meta.get(name, {})
         held = opens.get(name, [])
         live_pnl, live_open, unmarked = _live_pnl(summary.total_pnl, held, latest_books)
-        if name == "do_nothing":
+        if info.get("status") == "candidate":
+            state = "candidate"
+        elif info.get("status") == "retired":
+            state = "retired"
+        elif name == "do_nothing":
             state = "control"
         elif held:
             state = "in a trade"

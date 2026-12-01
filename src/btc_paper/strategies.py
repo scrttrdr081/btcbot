@@ -238,6 +238,8 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
         ReversalScalp,
     )
 
+    from btc_paper.experiments import evolved_strategies
+
     return [
         ReversalScalp(ReversalParams.load(data_dir)),
         FairValue(stake),
@@ -248,4 +250,5 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
         GaziPosted(stake=stake),
         GaziWallet(),
         DoNothing(),
+        *evolved_strategies(),
     ]

@@ -335,7 +335,7 @@ def main() -> None:
                 log.info("%s", line)
         except Exception:
             log.exception("wallet scan failed")
-        time.sleep(900)
+        time.sleep(120)
 
 
 if __name__ == "__main__":

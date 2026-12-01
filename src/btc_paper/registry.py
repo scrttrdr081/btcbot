@@ -34,6 +34,7 @@ def sync_registry(db: Database, strategies: list, note: str = "process start") -
             params_json=json.dumps(params),
             now_ms=now,
             note=note,
+            keep_status=bool(getattr(strategy, "managed", False)),
         )
 
 

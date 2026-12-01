@@ -586,12 +586,24 @@ class Database:
             rows = self.conn.execute("SELECT * FROM approvals ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(row) for row in rows]
 
-    def upsert_strategy(self, name: str, status: str, version: str, thesis: str, params_json: str, now_ms: int, note: str) -> None:
+    def upsert_strategy(
+        self,
+        name: str,
+        status: str,
+        version: str,
+        thesis: str,
+        params_json: str,
+        now_ms: int,
+        note: str,
+        keep_status: bool = False,
+    ) -> None:
         current = self.conn.execute(
             "SELECT status, version FROM strategy_registry WHERE name=?", (name,)
         ).fetchone()
         if current is not None and current["status"] == "retired":
             status = "retired"
+        elif current is not None and keep_status:
+            status = current["status"]
         changed = current is None or current["version"] != version
         self.conn.execute(
             """
@@ -615,6 +627,33 @@ class Database:
                 (name, version, status, thesis, params_json, note, now_ms),
             )
         self.conn.commit()
+
+    def set_strategy_status(self, name: str, status: str, note: str, now_ms: int) -> bool:
+        """Change paper/candidate/retired without a version bump.
+
+        A retired row stays retired. The runner will not put it back on.
+        """
+        current = self.conn.execute(
+            "SELECT status, version, thesis, params_json FROM strategy_registry WHERE name=?",
+            (name,),
+        ).fetchone()
+        if current is None:
+            return False
+        if current["status"] == "retired" or current["status"] == status:
+            return False
+        self.conn.execute(
+            "UPDATE strategy_registry SET status=?, updated_ms=? WHERE name=?",
+            (status, now_ms, name),
+        )
+        self.conn.execute(
+            """
+            INSERT INTO strategy_versions (name, version, status, thesis, params_json, note, created_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (name, current["version"], status, current["thesis"], current["params_json"], note, now_ms),
+        )
+        self.conn.commit()
+        return True
 
     def strategies(self) -> list[dict]:
         return [dict(row) for row in self.conn.execute("SELECT * FROM strategy_registry ORDER BY name")]

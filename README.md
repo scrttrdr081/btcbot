@@ -17,8 +17,8 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-The desk is on port 8741. Four processes share `./data`: runner, researcher,
-reviewer, dashboard.
+The desk is on port 8741. The processes that share `./data` are the runner,
+researcher, reviewer, wallet scout, evolver, and dashboard.
 
 Without Docker, and without systemd:
 
@@ -98,8 +98,9 @@ entirely below zero. It does not retire them itself.
 - **Researcher** (`python -m btc_paper.roles.researcher`) reads the last hour of snapshots every five minutes, writes spread and cheap-side counts, and counts how many signals each strategy would have raised. It does not send those signals to the executor.
 - **Runner** collects public books and runs every registry row whose status is `paper`.
 - **Approver** is a module the runner calls before a paper order is stored. Every decision is a row in `approvals`.
-- **Reviewer** (`python -m btc_paper.roles.reviewer`) writes a scorecard every ten minutes.
-- **Wallet scout** (`python -m btc_paper.roles.wallet_tracker`) reads public leaderboard wallets and the viniangusso account every 15 minutes. It writes what their recent Bitcoin 5-minute and 15-minute closes look like, and it replays one leader-hold rule on our own books. A rule is called proven only after 30 of our settled markets are still ahead after taker fees. The scout does not turn a strategy on and does not send orders.
+- **Reviewer** (`python -m btc_paper.roles.reviewer`) writes a scorecard every two minutes.
+- **Wallet scout** (`python -m btc_paper.roles.wallet_tracker`) reads public Bitcoin 5-minute and 15-minute wallets every 2 minutes and writes what their recent closes look like. It does not turn a strategy on and does not send orders.
+- **Evolver** (`python -m btc_paper.roles.evolver`) runs every minute. It reads the latest scout note, replays the whole experiment queue on our own books, and turns on every rule that is ahead after taker fees. A negative replay stays a candidate. The runner picks up a promotion within about 10 seconds. A paper rule is retired only after 30 settled markets have a mean P&L interval entirely below zero. A rule is called proven only at that same 30-market bar. The evolver does not send orders.
 
 Phase 1 of a Polymarket BTC up/down desk. It watches the live 5-minute and
 15-minute markets, stores the book and a public BTC print, and paper-trades.

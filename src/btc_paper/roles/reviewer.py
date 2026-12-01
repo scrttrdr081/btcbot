@@ -78,7 +78,7 @@ def main() -> None:
                 log.info("%s %s n=%s %s", row["strategy"], row["verdict"], row["trades"], row["suggestion"])
         except Exception:
             log.exception("scorecard failed")
-        time.sleep(600)
+        time.sleep(120)
 
 
 if __name__ == "__main__":

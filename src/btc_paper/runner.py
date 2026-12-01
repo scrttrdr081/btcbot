@@ -71,9 +71,16 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
     session = PaperSession(db, "live", settings.paper_latency_ms, approver)
     session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
     last_prune = 0.0
+    last_reload = 0.0
     while not collector._stop.is_set():
         started = time.time()
         now_ms = int(started * 1000)
+        if started - last_reload > 10:
+            # The evolver turns a candidate on by writing status=paper.
+            # Pick that up without a restart, and drop anything it retired.
+            strategies = active_strategies(db, build_strategies(settings.paper_stake_usdc, settings.data_dir))
+            session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
+            last_reload = started
         try:
             _tick(settings, db, collector, strategies, session, now_ms)
             db.set_health("paper", "ok", "live routing off", now_ms)
