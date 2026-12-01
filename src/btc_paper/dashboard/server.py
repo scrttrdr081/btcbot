@@ -222,37 +222,84 @@ def build_payload(db: Database, run_id: str) -> dict:
 
 def _leaderboard(database: Database, run_id: str) -> list[dict]:
     from btc_paper.metrics import combine_positions, mean_pnl_interval, summarize, wilson_interval
+    from btc_paper.strategies import build_strategies
 
     today = datetime.now(timezone.utc).date().isoformat()
     results = combine_positions(database.positions(run_id))
     meta = {row["name"]: row for row in database.strategies()}
+    catalog = build_strategies()
+    opens: dict[str, list] = {}
+    for row in database.open_positions(run_id):
+        opens.setdefault(row["strategy"], []).append(row)
+    last_order: dict[str, dict] = {}
+    for row in database.conn.execute(
+        """
+        SELECT strategy, status, reason, decision_ms
+        FROM orders WHERE run_id=? ORDER BY id DESC
+        """,
+        (run_id,),
+    ):
+        last_order.setdefault(row["strategy"], dict(row))
     rows = []
-    names = list(meta) or sorted({item.strategy for item in results})
-    for name in names:
+    seen = set()
+    ordered = list(catalog) + [
+        type("Extra", (), {"name": name, "label": name, "blurb": "", "version": "", "status": "paper"})()
+        for name in meta
+        if name not in {item.name for item in catalog}
+    ]
+    for strategy in ordered:
+        name = strategy.name
+        if name in seen:
+            continue
+        seen.add(name)
         chosen = [item for item in results if item.strategy == name]
         summary = summarize(chosen, today)
-        ci = wilson_interval(summary.wins, summary.trades)
-        mean_ci = mean_pnl_interval([item.pnl for item in chosen])
         info = meta.get(name, {})
+        held = opens.get(name, [])
+        if name == "do_nothing":
+            state = "control"
+        elif held:
+            state = "in a trade"
+        elif summary.trades:
+            state = "has results"
+        else:
+            state = "watching"
+        recent = last_order.get(name)
         rows.append({
             "strategy": name,
-            "label": info.get("name", name),
-            "version": info.get("version"),
-            "status": info.get("status", "paper"),
-            "thesis": info.get("thesis"),
+            "label": getattr(strategy, "label", name),
+            "version": info.get("version") or getattr(strategy, "version", ""),
+            "status": info.get("status", getattr(strategy, "status", "paper")),
+            "thesis": (info.get("thesis") or getattr(strategy, "blurb", "") or "").strip(),
+            "state": state,
             "trades": summary.trades,
             "wins": summary.wins,
             "win_rate": summary.win_rate,
-            "win_ci": ci,
+            "win_ci": wilson_interval(summary.wins, summary.trades),
             "total_pnl": format(summary.total_pnl, "f"),
             "today_pnl": format(summary.today_pnl, "f"),
             "fees": format(summary.fees, "f"),
             "max_drawdown": format(summary.max_drawdown, "f"),
-            "mean_ci": mean_ci,
+            "mean_ci": mean_pnl_interval([item.pnl for item in chosen]),
             "sharpe": summary.sharpe,
             "sharpe_note": summary.sharpe_note,
+            "open_count": len(held),
+            "open": [
+                {
+                    "outcome": row["outcome"],
+                    "size": row["size"],
+                    "avg_price": row["avg_price"],
+                    "title": row["title"],
+                    "reason": row["reason"],
+                }
+                for row in held[:4]
+            ],
+            "last_order": None if recent is None else {
+                "status": recent["status"],
+                "reason": recent["reason"],
+                "ts_ms": recent["decision_ms"],
+            },
         })
-    rows.sort(key=lambda item: (item["trades"], float(item["total_pnl"])), reverse=True)
     return rows
 
 
