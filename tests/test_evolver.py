@@ -63,6 +63,30 @@ def test_leader_hold_skips_a_cheap_ask(tmp_path):
     assert replay_rule(db, rule)["trades"] == 0
 
 
+def test_promote_requires_the_later_markets_to_be_ahead(tmp_path):
+    db = Database(tmp_path / "paper.sqlite")
+    early = LeaderHold("holdout_5m", "Holdout 5m", Decimal("0.60"), Decimal("0.85"), 90, 220, Decimal("5"), ("5m",))
+    mined = LeaderHold("leader_open", "Leader open", Decimal("0.55"), Decimal("0.70"), 90, 220, Decimal("5"))
+    mined.selectable = False
+    late_loss = LeaderHold("holdout_15m", "Holdout 15m", Decimal("0.60"), Decimal("0.85"), 90, 220, Decimal("5"), ("15m",))
+    for strategy in (early, mined, late_loss):
+        _register(db, strategy, status="paper" if strategy is mined else "candidate")
+    notes = promote(db, [
+        (early, {"trades": 13, "pnl": 12.0, "early_pnl": 4.0, "late_trades": 6, "late_pnl": 8.0, "verdict": "later ahead"}),
+        (mined, {"trades": 8, "pnl": 13.0, "early_pnl": 7.0, "late_trades": 4, "late_pnl": 6.0, "verdict": "mined"}),
+        (late_loss, {"trades": 4, "pnl": 3.0, "early_pnl": 4.0, "late_trades": 2, "late_pnl": -1.0, "verdict": "later behind"}),
+    ], 1_000)
+    assert db.strategy("holdout_5m")["status"] == "paper"
+    assert db.strategy("leader_open")["status"] == "paper"
+    assert db.strategy("holdout_15m")["status"] == "candidate"
+    assert any("Holdout 5m" in line for line in notes)
+    paused = demote_unproven(db, [
+        (mined, {"trades": 8, "pnl": 13.0, "late_trades": 4, "late_pnl": 6.0, "verdict": "mined"}),
+    ], 2_000)
+    assert db.strategy("leader_open")["status"] == "candidate"
+    assert paused and "Paused" in paused[0]
+
+
 def test_promote_turns_on_every_positive_replay_and_leaves_a_loser(tmp_path):
     db = Database(tmp_path / "paper.sqlite")
     leader = LeaderHold("leader_hold", "Leader hold", Decimal("0.55"), Decimal("0.80"), 40, 150)

@@ -1,10 +1,10 @@
-"""Turn on every paper rule our own books support.
+"""Turn on rules that make money on the later markets, not just the full sample.
 
-Reads the wallet scout's latest pass for context, replays the experiment
-queue on stored books, and promotes each rule whose replay is ahead after
-taker fees. A negative replay stays a candidate. A paper rule is retired
-only when 30 settled markets have a mean P&L interval entirely below zero.
-The pass runs every minute. This process never places an order.
+A rule is papered only when the earlier 60% of resolved markets and the
+later 40% are both ahead after taker fees, with at least two later fills.
+Bands that were picked by scanning the full sample are taken off paper.
+A paper rule is retired only when 30 settled markets have a mean P&L
+interval entirely below zero. This process never places an order.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def retire_losers(db: Database, now_ms: int) -> list[str]:
 
 
 def demote_unproven(db: Database, replays: list[tuple], now_ms: int) -> list[str]:
-    """Take a rule off paper when the replay is no longer ahead and live n is under 15.
+    """Take a mined band off, and take a holdout rule off when the later markets lose.
 
     Once a rule has 15 of its own settled markets, the reviewer owns the
     decision and the 30-market bar is what retires it.
@@ -66,31 +66,41 @@ def demote_unproven(db: Database, replays: list[tuple], now_ms: int) -> list[str
     settled = {row["strategy"]: row["trades"] for row in scorecard(db)["rows"]}
     notes = []
     for strategy, report in replays:
-        if report["trades"] >= 1 and report["pnl"] > 0:
+        if not getattr(strategy, "selectable", True):
+            note = "Paused. This band was chosen on the same markets used to score it."
+            if db.set_strategy_status(strategy.name, "candidate", note, now_ms):
+                notes.append(f"Paused {strategy.label}. {note}")
+            continue
+        late_n = report.get("late_trades", report["trades"])
+        late_pnl = report.get("late_pnl", report["pnl"])
+        if late_n < 2 or late_pnl > 0:
             continue
         if settled.get(strategy.name, 0) >= 15:
             continue
-        note = f"Back to candidate. {report['verdict']}"
+        note = f"Back to candidate. Later markets are not ahead. {report['verdict']}"
         if db.set_strategy_status(strategy.name, "candidate", note, now_ms):
             notes.append(f"Paused {strategy.label}. {report['verdict']}")
     return notes
 
 
 def promote(db: Database, replays: list[tuple], now_ms: int) -> list[str]:
-    """Paper every replay that is ahead after fees. A negative one stays off."""
+    """Paper a rule only when the earlier and the later markets are both ahead."""
     paper = db.paper_names()
     notes = []
     ordered = sorted(replays, key=lambda item: (item[1]["pnl"], item[1]["trades"]), reverse=True)
     for strategy, report in ordered:
-        if strategy.name in paper:
+        if strategy.name in paper or not getattr(strategy, "selectable", True):
             continue
-        if report["trades"] < 1 or report["pnl"] <= 0:
+        early_pnl = report.get("early_pnl", report["pnl"])
+        late_n = report.get("late_trades", report["trades"])
+        late_pnl = report.get("late_pnl", report["pnl"])
+        if report["trades"] < 1 or early_pnl <= 0 or late_n < 2 or late_pnl <= 0:
             continue
         note = f"Promoted to paper. {report['verdict']}"
         if db.set_strategy_status(strategy.name, "paper", note, now_ms):
             notes.append(f"Promoted {strategy.label}. {report['verdict']}")
     if not notes:
-        notes.append("No new rule cleared a positive replay on our books this pass.")
+        notes.append("No new rule was ahead on both the earlier and the later markets.")
     return notes
 
 

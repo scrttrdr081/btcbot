@@ -100,7 +100,7 @@ entirely below zero. It does not retire them itself.
 - **Approver** is a module the runner calls before a paper order is stored. Every decision is a row in `approvals`.
 - **Reviewer** (`python -m btc_paper.roles.reviewer`) writes a scorecard every two minutes.
 - **Wallet scout** (`python -m btc_paper.roles.wallet_tracker`) reads public Bitcoin 5-minute and 15-minute wallets every 2 minutes and writes what their recent closes look like. It does not turn a strategy on and does not send orders.
-- **Evolver** (`python -m btc_paper.roles.evolver`) runs every minute. It reads the latest scout note, replays the whole experiment queue on our own books, and turns on every rule that is ahead after taker fees. A negative replay stays a candidate. The runner picks up a promotion within about 10 seconds. A paper rule is retired only after 30 settled markets have a mean P&L interval entirely below zero. A rule is called proven only at that same 30-market bar. The evolver does not send orders.
+- **Evolver** (`python -m btc_paper.roles.evolver`) runs every minute. It replays the queue on our own books and turns a rule on only when the earlier markets and the later markets are both ahead after taker fees, with at least two later fills. A band that was found by scanning the full sample is taken off paper. The runner picks up a change within about 10 seconds. A paper rule is retired only after 30 settled markets have a mean P&L interval entirely below zero. A rule is called proven only at that same 30-market bar. The evolver does not send orders.
 
 Phase 1 of a Polymarket BTC up/down desk. It watches the live 5-minute and
 15-minute markets, stores the book and a public BTC print, and paper-trades.

@@ -30,6 +30,7 @@ class LeaderHold:
     family = "leader"
     repeatable = False
     version = "1"
+    selectable = True
 
     def __init__(
         self,
@@ -40,6 +41,7 @@ class LeaderHold:
         tte_lo: float,
         tte_hi: float,
         shares: Decimal = Decimal("10"),
+        durations: tuple[str, ...] = ("5m", "15m"),
     ) -> None:
         self.name = name
         self.label = label
@@ -48,14 +50,19 @@ class LeaderHold:
         self.tte_lo = tte_lo
         self.tte_hi = tte_hi
         self.shares = shares
+        self.durations = tuple(durations)
+        window = " and ".join(self.durations)
         self.blurb = (
             f"Buy the side spot is already on, ask {ask_lo}-{ask_hi}, "
-            f"with {tte_lo:.0f}-{tte_hi:.0f}s left. Turned on only after our books "
-            f"replay positive. Not proven under 30 markets."
+            f"with {tte_lo:.0f}-{tte_hi:.0f}s left, on {window}. "
+            f"Turned on only when the earlier markets and the later markets are both ahead. "
+            f"Not proven under 30 markets."
         )
         self.thesis = self.blurb
 
     def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration not in self.durations:
+            return []
         if view.tte_seconds < self.tte_lo or view.tte_seconds > self.tte_hi:
             return []
         if view.price_to_beat is None or view.spot is None:
@@ -135,18 +142,34 @@ class TightPair:
         ]
 
 
+def _mined(rule: LeaderHold) -> LeaderHold:
+    """A band picked because the full sample looked good. It is not eligible to trade."""
+    rule.selectable = False
+    rule.blurb = (
+        "Paused. This band was chosen by looking at the same markets used to score it, "
+        "so a profit there is not evidence."
+    )
+    rule.thesis = rule.blurb
+    return rule
+
+
 def evolved_strategies() -> list:
-    """The queue. Every rule that replays ahead is papered on the same pass."""
+    """Holdout rules can go on paper. Mined bands stay visible and do not trade."""
     return [
-        # Bands below were the positive slices of a scan of our resolved books.
-        # The evolver re-checks them every minute and will not leave a loser on
-        # while its own live sample is still under 15 markets.
-        LeaderHold("leader_open", "Leader open", Decimal("0.55"), Decimal("0.70"), 90, 220, Decimal("5")),
-        LeaderHold("leader_clip", "Leader clip", Decimal("0.50"), Decimal("0.70"), 20, 90, Decimal("5")),
-        LeaderHold("leader_favorite", "Leader favorite", Decimal("0.80"), Decimal("0.92"), 15, 60, Decimal("5")),
-        LeaderHold("leader_hold", "Leader hold", Decimal("0.55"), Decimal("0.80"), 40, 150),
-        LeaderHold("leader_tight", "Leader tight", Decimal("0.62"), Decimal("0.78"), 50, 120),
-        LeaderHold("leader_late", "Leader late", Decimal("0.60"), Decimal("0.85"), 20, 75),
+        LeaderHold(
+            "holdout_5m", "Holdout 5m",
+            Decimal("0.60"), Decimal("0.85"), 90, 220, Decimal("5"), ("5m",),
+        ),
+        LeaderHold(
+            "holdout_15m", "Holdout 15m",
+            Decimal("0.60"), Decimal("0.85"), 90, 220, Decimal("5"), ("15m",),
+        ),
+        _mined(LeaderHold("leader_open", "Leader open", Decimal("0.55"), Decimal("0.70"), 90, 220, Decimal("5"))),
+        _mined(LeaderHold("leader_clip", "Leader clip", Decimal("0.50"), Decimal("0.70"), 20, 90, Decimal("5"))),
+        _mined(LeaderHold("leader_favorite", "Leader favorite", Decimal("0.80"), Decimal("0.92"), 15, 60, Decimal("5"))),
+        _mined(LeaderHold("leader_hold", "Leader hold", Decimal("0.55"), Decimal("0.80"), 40, 150)),
+        _mined(LeaderHold("leader_tight", "Leader tight", Decimal("0.62"), Decimal("0.78"), 50, 120)),
+        _mined(LeaderHold("leader_late", "Leader late", Decimal("0.60"), Decimal("0.85"), 20, 75)),
         TightPair("tight_pair", "Tight pair", Decimal("0.95")),
         TightPair("tighter_pair", "Tighter pair", Decimal("0.93")),
     ]
@@ -186,14 +209,42 @@ def view_from_snapshot(market: dict, snap: dict) -> MarketView:
     )
 
 
-def replay_rule(db, strategy, proven_markets: int = 30) -> dict:
-    """Hold the strategy's first fill in each resolved market to the winner."""
-    markets = [
+def resolved_markets(db) -> list[dict]:
+    return [
         dict(row)
-        for row in db.conn.execute("SELECT * FROM markets WHERE winner IS NOT NULL")
+        for row in db.conn.execute(
+            "SELECT * FROM markets WHERE winner IS NOT NULL ORDER BY end_ts, condition_id"
+        )
     ]
+
+
+def market_halves(markets: list[dict]) -> tuple[set[str], set[str]]:
+    """Earlier 60% of resolved markets, then the later 40%. Too few markets splits empty."""
+    if len(markets) < 4:
+        return set(), set()
+    cut = max(1, int(len(markets) * 0.6))
+    early = {row["condition_id"] for row in markets[:cut]}
+    late = {row["condition_id"] for row in markets[cut:]}
+    return early, late
+
+
+def replay_rule(db, strategy, proven_markets: int = 30, condition_ids: set[str] | None = None) -> dict:
+    """Hold the strategy's first fill in each resolved market to the winner.
+
+    When the call covers every resolved market, the result also splits into
+    the earlier and later halves and into 5-minute versus 15-minute markets.
+    """
+    markets = resolved_markets(db)
+    early_ids, late_ids = market_halves(markets)
+    if condition_ids is not None:
+        markets = [row for row in markets if row["condition_id"] in condition_ids]
     trades = 0
     pnl = Decimal("0")
+    early_pnl = Decimal("0")
+    late_pnl = Decimal("0")
+    early_trades = 0
+    late_trades = 0
+    by_duration: dict[str, list[Decimal]] = {}
     for market in markets:
         snaps = db.conn.execute(
             "SELECT * FROM snapshots WHERE condition_id=? ORDER BY ts_ms",
@@ -211,15 +262,40 @@ def replay_rule(db, strategy, proven_markets: int = 30) -> dict:
                 cost += intent.size * intent.max_price + fee
                 if intent.outcome == market["winner"]:
                     payout += intent.size
-            pnl += payout - cost
+            trade_pnl = payout - cost
+            pnl += trade_pnl
             trades += 1
+            duration = market.get("duration") or ""
+            by_duration.setdefault(duration, []).append(trade_pnl)
+            if market["condition_id"] in early_ids:
+                early_pnl += trade_pnl
+                early_trades += 1
+            elif market["condition_id"] in late_ids:
+                late_pnl += trade_pnl
+                late_trades += 1
             break
-    proven = trades >= proven_markets and pnl > 0
+    proven = trades >= proven_markets and pnl > 0 and late_pnl > 0
+    parts = []
+    for duration in ("5m", "15m"):
+        chunk = by_duration.get(duration) or []
+        parts.append(f"{duration} {len(chunk)} markets {sum(chunk, Decimal('0')):.2f}")
+    duration_note = ", ".join(parts)
     if trades == 0:
         verdict = f"{strategy.name} replay found no fill on our resolved books."
     else:
         verdict = (
             f"{strategy.name} replay on our books: {trades} markets, P&L {pnl:.2f} after taker fees. "
+            f"Earlier {early_trades} / {early_pnl:.2f}. Later {late_trades} / {late_pnl:.2f}. "
+            f"{duration_note}. "
             + ("Proven on that bar." if proven else f"Not proven. The bar is {proven_markets} winning markets.")
         )
-    return {"trades": trades, "pnl": float(pnl), "proven": proven, "verdict": verdict}
+    return {
+        "trades": trades,
+        "pnl": float(pnl),
+        "proven": proven,
+        "early_trades": early_trades,
+        "early_pnl": float(early_pnl),
+        "late_trades": late_trades,
+        "late_pnl": float(late_pnl),
+        "verdict": verdict,
+    }
