@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -21,40 +23,43 @@ from btc_paper.strategies import build_strategies
 HTML = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 COOKIE = "desk_session"
 
-LOGIN_HTML = """<!DOCTYPE html>
+def _login_page(message: str = "") -> str:
+    return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>BTC paper desk</title>
 <style>
-body{margin:0;background:#12160f;color:#f3ecd8;font:16px/1.4 Georgia,serif;display:grid;place-items:center;min-height:100vh}
-form{width:min(420px,92vw);background:#1c2418;border:1px solid #31402c;border-radius:12px;padding:22px}
-h1{font-weight:500;font-size:26px;margin:0 0 8px}
-p{color:#9aa58f;margin:0 0 16px}
-input{width:100%;padding:10px;border-radius:8px;border:1px solid #31402c;background:#12160f;color:#f3ecd8;font:15px ui-monospace,monospace}
-button{margin-top:12px;background:#e3b15a;color:#12160f;border:0;border-radius:8px;padding:8px 14px;font:15px Georgia,serif}
-.err{color:#e38972}
+body{{margin:0;background:#12160f;color:#f3ecd8;font:16px/1.4 Georgia,serif;display:grid;place-items:center;min-height:100vh}}
+form{{width:min(420px,92vw);background:#1c2418;border:1px solid #31402c;border-radius:12px;padding:22px}}
+h1{{font-weight:500;font-size:26px;margin:0 0 8px}}
+p{{color:#9aa58f;margin:0 0 16px}}
+input{{width:100%;padding:10px;border-radius:8px;border:1px solid #31402c;background:#12160f;color:#f3ecd8;font:15px ui-monospace,monospace}}
+button{{margin-top:12px;background:#e3b15a;color:#12160f;border:0;border-radius:8px;padding:8px 14px;font:15px Georgia,serif;cursor:pointer}}
+.err{{color:#e38972;min-height:1.2em}}
 </style></head><body><form method="post" action="/login">
 <h1>BTC paper desk</h1>
-<p>Paper only. This page is password protected because it is meant to be reachable over the network.</p>
-<p class="err" id="msg"></p>
-<input id="pw" type="password" name="password" autocomplete="current-password" required>
+<p>Paper only. Enter the dashboard password.</p>
+<p class="err">{message}</p>
+<input type="password" name="password" autocomplete="current-password" required>
 <button type="submit">Open the desk</button>
-</form>
-<script>
-document.querySelector("form").onsubmit = async (event) => {
-  event.preventDefault();
-  const response = await fetch("/login", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({password: document.getElementById("pw").value}),
-  });
-  if (response.ok) location.href = "/";
-  else document.getElementById("msg").textContent = "Wrong password.";
-};
-</script>
-</body></html>"""
+</form></body></html>"""
 
 
 def _seal(password: str) -> str:
     return hmac.new(password.encode(), b"btc-paper-desk-v2", hashlib.sha256).hexdigest()
+
+
+async def _posted_password(request: Request) -> str:
+    """Read the password from a browser form or a JSON body."""
+    body = await request.body()
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return ""
+        return str(payload.get("password") or "")
+    parsed = urllib.parse.parse_qs(body.decode(errors="replace"), keep_blank_values=True)
+    values = parsed.get("password") or [""]
+    return values[0]
 
 
 def _authed(request: Request, password: str) -> bool:
@@ -236,10 +241,7 @@ def create_app(db: Database | None = None) -> FastAPI:
     async def require_password(request: Request, call_next):
         if not password:
             return HTMLResponse(
-                LOGIN_HTML.replace(
-                    'id="msg"></p>',
-                    'id="msg">Set DASHBOARD_PASSWORD before exposing this port.</p>',
-                ),
+                _login_page("Set DASHBOARD_PASSWORD before exposing this port."),
                 status_code=503,
             )
         if request.url.path == "/login":
@@ -252,20 +254,30 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form() -> str:
-        return LOGIN_HTML
+        return _login_page()
 
     @app.post("/login")
     async def login_submit(request: Request):
-        payload = await request.json()
-        given = str(payload.get("password") or "")
-        if hmac.compare_digest(
+        given = (await _posted_password(request)).strip()
+        if given and hmac.compare_digest(
             hashlib.sha256(given.encode()).hexdigest(),
             hashlib.sha256(password.encode()).hexdigest(),
         ):
-            response = JSONResponse({"ok": True})
-            response.set_cookie(COOKIE, _seal(password), httponly=True, samesite="lax", path="/")
+            secure = request.url.scheme == "https" or (
+                request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+            )
+            response = RedirectResponse("/", status_code=303)
+            response.set_cookie(
+                COOKIE,
+                _seal(password),
+                httponly=True,
+                samesite="lax",
+                secure=secure,
+                path="/",
+                max_age=60 * 60 * 24 * 14,
+            )
             return response
-        return JSONResponse({"ok": False}, status_code=401)
+        return HTMLResponse(_login_page("Wrong password."), status_code=401)
 
     @app.get("/", response_class=HTMLResponse)
     @app.get("/s/{name}", response_class=HTMLResponse)
