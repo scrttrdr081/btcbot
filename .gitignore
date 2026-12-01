@@ -1,5 +1,6 @@
 .venv/
 data/
+src/*.egg-info/
 __pycache__/
 *.pyc
 .env
