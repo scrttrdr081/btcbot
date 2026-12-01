@@ -1,0 +1,465 @@
+"""Phase 2 paper strategies. Each one states its thesis on the class.
+
+Parameters for the owner's reversal scalp come from the environment and, when
+present, from ``data/strategy_params.json`` under the key ``reversal_scalp``.
+The owner can tighten the band later without editing code.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+from btc_paper.fees import taker_fee
+from btc_paper.probs import p_finish_up
+from btc_paper.types import Intent, MarketView
+
+VERSION = "2"
+
+
+def _env_dec(name: str, default: str) -> Decimal:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return Decimal(default)
+    return Decimal(raw.strip())
+
+
+def _env_float(name: str, default: str) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return float(default)
+    return float(raw.strip())
+
+
+@dataclass(frozen=True)
+class ReversalParams:
+    entry_min: Decimal = Decimal("0.05")
+    entry_max: Decimal = Decimal("0.10")
+    z_min: float = 1.75
+    early_lo: float = 15.0
+    early_hi: float = 120.0
+    take_profit: Decimal = Decimal("0.20")
+    take_profit_mult: Decimal = Decimal("2")
+    exit_before_s: float = 25.0
+    stop_bid: Decimal = Decimal("0.02")
+    shares: Decimal = Decimal("10")
+
+    def as_dict(self) -> dict:
+        return {
+            "entry_min": format(self.entry_min, "f"),
+            "entry_max": format(self.entry_max, "f"),
+            "z_min": self.z_min,
+            "early_lo": self.early_lo,
+            "early_hi": self.early_hi,
+            "take_profit": format(self.take_profit, "f"),
+            "take_profit_mult": format(self.take_profit_mult, "f"),
+            "exit_before_s": self.exit_before_s,
+            "stop_bid": format(self.stop_bid, "f"),
+            "shares": format(self.shares, "f"),
+        }
+
+    @classmethod
+    def load(cls, data_dir: Path | None = None) -> ReversalParams:
+        params = cls(
+            entry_min=_env_dec("REVERSAL_ENTRY_MIN", "0.05"),
+            entry_max=_env_dec("REVERSAL_ENTRY_MAX", "0.10"),
+            z_min=_env_float("REVERSAL_Z", "1.75"),
+            early_lo=_env_float("REVERSAL_EARLY_LO", "15"),
+            early_hi=_env_float("REVERSAL_EARLY_HI", "120"),
+            take_profit=_env_dec("REVERSAL_TAKE_PROFIT", "0.20"),
+            take_profit_mult=_env_dec("REVERSAL_TAKE_PROFIT_MULT", "2"),
+            exit_before_s=_env_float("REVERSAL_EXIT_BEFORE_S", "25"),
+            stop_bid=_env_dec("REVERSAL_STOP_BID", "0.02"),
+            shares=_env_dec("REVERSAL_SHARES", "10"),
+        )
+        path = (data_dir or Path(os.environ.get("DATA_DIR", "data"))) / "strategy_params.json"
+        if not path.exists():
+            return params
+        try:
+            overlay = json.loads(path.read_text()).get("reversal_scalp") or {}
+        except (OSError, json.JSONDecodeError):
+            return params
+        values = params.as_dict()
+        values.update({key: overlay[key] for key in overlay if key in values})
+        return cls(
+            entry_min=Decimal(str(values["entry_min"])),
+            entry_max=Decimal(str(values["entry_max"])),
+            z_min=float(values["z_min"]),
+            early_lo=float(values["early_lo"]),
+            early_hi=float(values["early_hi"]),
+            take_profit=Decimal(str(values["take_profit"])),
+            take_profit_mult=Decimal(str(values["take_profit_mult"])),
+            exit_before_s=float(values["exit_before_s"]),
+            stop_bid=Decimal(str(values["stop_bid"])),
+            shares=Decimal(str(values["shares"])),
+        )
+
+
+def _spot(view: MarketView) -> Decimal | None:
+    return view.spot_twap or view.spot
+
+
+def _z_move(view: MarketView, seconds: float) -> float | None:
+    spot = _spot(view)
+    if spot is None or view.price_to_beat is None or view.price_to_beat <= 0 or spot <= 0:
+        return None
+    sigma = max(view.sigma_per_sqrt_s, 1e-8)
+    return math.log(float(spot) / float(view.price_to_beat)) / (sigma * math.sqrt(max(seconds, 1.0)))
+
+
+def _prob(view: MarketView) -> float | None:
+    spot = _spot(view)
+    if spot is None or view.price_to_beat is None:
+        return None
+    return p_finish_up(
+        float(spot), float(view.price_to_beat), view.sigma_per_sqrt_s,
+        view.tte_seconds, view.lookback_seconds,
+    )
+
+
+class ReversalScalp:
+    """Buy the crushed side at 5–10 cents after a stretched early move, then sell.
+
+    Thesis: a sharp move early in a short window often overshoots the
+    short-term volatility, and the book marks the other side near zero.
+    The trade is a scalp, not a hold. It sells into the bid at a configured
+    take-profit, or before the close, whichever comes first.
+    """
+
+    name = "reversal_scalp"
+    label = "Reversal scalp"
+    version = VERSION
+    status = "paper"
+    repeatable = True
+    blurb = (
+        "Buy the 5–10 cent side after an early move that is large versus "
+        "recent volatility, then sell the bid before the close."
+    )
+
+    def __init__(self, params: ReversalParams | None = None) -> None:
+        self.params = params or ReversalParams.load()
+        self._entered: set[str] = set()
+
+    @property
+    def thesis(self) -> str:
+        return self.__doc__ or ""
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        held_outcome = None
+        for outcome in ("Up", "Down"):
+            if view.held(outcome).size > 0:
+                held_outcome = outcome
+                break
+        if held_outcome:
+            return self._exit(view, held_outcome)
+        if view.condition_id in self._entered:
+            return []
+        if not (self.params.early_lo <= view.elapsed_seconds <= self.params.early_hi):
+            return []
+        z = _z_move(view, view.elapsed_seconds)
+        if z is None or abs(z) < self.params.z_min:
+            return []
+        outcome = "Down" if z > 0 else "Up"
+        book = view.down if outcome == "Down" else view.up
+        ask = book.ask
+        if ask is None or ask < self.params.entry_min or ask > self.params.entry_max:
+            return []
+        if book.ask_size < view.min_size or self.params.shares < view.min_size:
+            return []
+        size = min(self.params.shares, book.ask_size)
+        if size < view.min_size:
+            return []
+        self._entered.add(view.condition_id)
+        return [Intent(
+            outcome=outcome,
+            size=size,
+            max_price=ask,
+            edge=self.params.take_profit - ask,
+            model_prob=None,
+            reason=(
+                f"reversal buy {outcome} ask={ask} z={z:.2f} "
+                f"elapsed={view.elapsed_seconds:.0f}s band={self.params.entry_min}-{self.params.entry_max}"
+            ),
+        )]
+
+    def _exit(self, view: MarketView, outcome: str) -> list[Intent]:
+        book = view.up if outcome == "Up" else view.down
+        bid = book.bid
+        if bid is None or book.bid_size <= 0:
+            return []
+        held = view.held(outcome)
+        reason = None
+        if bid >= self.params.take_profit:
+            reason = f"take-profit bid {bid} >= {self.params.take_profit}"
+        elif held.avg is not None and bid >= held.avg * self.params.take_profit_mult:
+            reason = f"multiple bid {bid} >= {self.params.take_profit_mult}x entry"
+        elif view.tte_seconds <= self.params.exit_before_s:
+            reason = f"exit {view.tte_seconds:.0f}s before close"
+        elif bid <= self.params.stop_bid:
+            reason = f"stop bid {bid} <= {self.params.stop_bid}"
+        if reason is None:
+            return []
+        size = min(held.size, book.bid_size)
+        if size < view.min_size and held.size >= view.min_size and book.bid_size < view.min_size:
+            return []
+        if size <= 0:
+            return []
+        return [Intent(
+            outcome=outcome,
+            size=size,
+            max_price=bid,
+            edge=bid - (held.avg or bid),
+            model_prob=None,
+            reason=reason,
+            action="sell",
+        )]
+
+
+class FairValue:
+    """Buy the side the short-horizon model prices above the ask, after fees.
+
+    Thesis: the book is a quote, not the probability. When spot, the published
+    price to beat, time left, and recent volatility imply a probability that
+    clears the ask plus the taker fee by a few cents, take it and hold to
+    the resolution. The model uses an exchange proxy, so the edge has to be
+    wide enough to survive the Chainlink basis.
+    """
+
+    name = "fair_value"
+    label = "Fair value"
+    version = VERSION
+    status = "paper"
+    repeatable = False
+    blurb = "Buy when the volatility model beats the ask by 4 cents after the taker fee."
+    thesis = blurb
+    min_edge = Decimal("0.04")
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        self.stake = stake
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.tte_seconds < 20 or view.held("Up").size or view.held("Down").size:
+            return []
+        prob_up = _prob(view)
+        if prob_up is None:
+            return []
+        best: Intent | None = None
+        for outcome, prob, book in (("Up", prob_up, view.up), ("Down", 1 - prob_up, view.down)):
+            ask = book.ask
+            if ask is None or ask > Decimal("0.90") or ask < Decimal("0.02"):
+                continue
+            if book.ask_size < view.min_size:
+                continue
+            shares = (self.stake / ask).to_integral_value()
+            shares = min(shares, book.ask_size)
+            if shares < view.min_size:
+                continue
+            fee = taker_fee(shares, ask, view.fee_rate, view.fee_exponent) / shares
+            edge = Decimal(f"{prob:.6f}") - ask - fee
+            if edge < self.min_edge:
+                continue
+            intent = Intent(
+                outcome=outcome, size=shares, max_price=ask + view.tick, edge=edge,
+                model_prob=prob,
+                reason=f"fair {outcome} p={prob:.2f} ask={ask} edge={edge:.3f} tte={view.tte_seconds:.0f}s",
+            )
+            if best is None or (intent.edge or 0) > (best.edge or 0):
+                best = intent
+        return [] if best is None else [best]
+
+
+class LateMomentum:
+    """In the last minute, buy the side the remaining move already favors.
+
+    Thesis: once little time is left, a lead of more than about one standard
+    deviation is hard for the ending TWAP to give back, and the ask sometimes
+    still prices a coin flip. This holds to resolution. It does not buy above
+    85 cents, where one miss wipes many wins.
+    """
+
+    name = "late_momentum"
+    label = "Late momentum"
+    version = VERSION
+    status = "paper"
+    repeatable = False
+    blurb = "Last 20–75 seconds: buy the leader when the remaining move is stretched and the ask is still under 85 cents."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        self.stake = stake
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if not (20 <= view.tte_seconds <= 75) or view.held("Up").size or view.held("Down").size:
+            return []
+        z = _z_move(view, view.tte_seconds)
+        if z is None or abs(z) < 1.25:
+            return []
+        outcome = "Up" if z > 0 else "Down"
+        book = view.up if outcome == "Up" else view.down
+        ask = book.ask
+        if ask is None or ask > Decimal("0.85") or ask < Decimal("0.15") or book.ask_size < view.min_size:
+            return []
+        shares = min((self.stake / ask).to_integral_value(), book.ask_size)
+        if shares < view.min_size:
+            return []
+        prob = _prob(view)
+        side_p = prob if outcome == "Up" else (None if prob is None else 1 - prob)
+        return [Intent(
+            outcome=outcome, size=shares, max_price=ask + view.tick,
+            edge=None if side_p is None else Decimal(f"{side_p:.4f}") - ask,
+            model_prob=side_p,
+            reason=f"late {outcome} z={z:.2f} ask={ask} tte={view.tte_seconds:.0f}s",
+        )]
+
+
+class CrossWindow:
+    """Buy the 15-minute side when the 5-minute book has already repriced and this one has not.
+
+    Thesis: the short window is the faster quote of the same spot move. When
+    its Up mid is at least 8 cents above the 15-minute Up ask, and spot is on
+    the same side of the open, the 15-minute ask can still be the stale one.
+    The reverse gap buys Down. One attempt per market, held to resolution.
+    """
+
+    name = "cross_window"
+    label = "5m leads 15m"
+    version = VERSION
+    status = "paper"
+    repeatable = False
+    blurb = "Buy the 15-minute side when the 5-minute mid has moved at least 8 cents past its ask."
+    thesis = blurb
+    gap = Decimal("0.08")
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        self.stake = stake
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m" or view.sibling_up_mid is None:
+            return []
+        if view.held("Up").size or view.held("Down").size or view.tte_seconds < 30:
+            return []
+        spot = _spot(view)
+        if spot is None or view.price_to_beat is None:
+            return []
+        if view.sibling_up_mid >= (view.up.ask or Decimal("1")) + self.gap and spot >= view.price_to_beat:
+            return self._buy(view, "Up", view.up)
+        down_mid = Decimal(1) - view.sibling_up_mid
+        if view.down.ask is not None and down_mid >= view.down.ask + self.gap and spot <= view.price_to_beat:
+            return self._buy(view, "Down", view.down)
+        return []
+
+    def _buy(self, view: MarketView, outcome: str, book) -> list[Intent]:
+        ask = book.ask
+        if ask is None or ask > Decimal("0.80") or book.ask_size < view.min_size:
+            return []
+        shares = min((self.stake / ask).to_integral_value(), book.ask_size)
+        if shares < view.min_size:
+            return []
+        return [Intent(
+            outcome=outcome, size=shares, max_price=ask + view.tick,
+            edge=self.gap, model_prob=None,
+            reason=(
+                f"cross {outcome} 5m mid={view.sibling_up_mid} 15m ask={ask} "
+                f"gap>={self.gap}"
+            ),
+        )]
+
+
+class PairArb:
+    """Buy Up and Down together when the asks plus taker fees cost less than $1.
+
+    Thesis: the two shares pay exactly $1 at resolution. If they can both be
+    lifted for less than that after fees, the difference is locked. This is
+    not the legged wallet rule. Both orders go out on the same snapshot, and
+    a missed leg is a directional leftover, which the fill log will show.
+    """
+
+    name = "pair_arb"
+    label = "Pair arb"
+    version = VERSION
+    status = "paper"
+    repeatable = False
+    blurb = "Buy both sides when asks plus taker fees are under 99 cents a pair."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.held("Up").size or view.held("Down").size:
+            return []
+        if view.up.ask is None or view.down.ask is None:
+            return []
+        if view.up.ask_size < view.min_size or view.down.ask_size < view.min_size:
+            return []
+        size = min(Decimal("10"), view.up.ask_size, view.down.ask_size)
+        if size < view.min_size:
+            return []
+        fee_up = taker_fee(size, view.up.ask, view.fee_rate, view.fee_exponent) / size
+        fee_down = taker_fee(size, view.down.ask, view.fee_rate, view.fee_exponent) / size
+        locked = view.up.ask + view.down.ask + fee_up + fee_down
+        if locked > Decimal("0.99"):
+            return []
+        edge = Decimal(1) - locked
+        return [
+            Intent(
+                outcome="Up", size=size, max_price=view.up.ask, edge=edge, model_prob=None,
+                reason=f"pair arb Up ask={view.up.ask} all-in={locked:.3f}",
+            ),
+            Intent(
+                outcome="Down", size=size, max_price=view.down.ask, edge=edge, model_prob=None,
+                reason=f"pair arb Down ask={view.down.ask} all-in={locked:.3f}",
+            ),
+        ]
+
+
+class MakerQuote:
+    """Rest a bid one tick back, and assume we are last in the queue.
+
+    Thesis: makers pay no fee on these markets. That is verified. A small
+    account's rebate is not. The market's rebateRate (0.2 on the books we
+    read) is the pool fraction, not a payment to us, and the docs tie the
+    actual rebate to a volume tier we cannot see. This strategy credits
+    zero rebate and zero fee. It is filled only when the best bid trades
+    strictly through the resting price. A shrinking queue is not a fill.
+    """
+
+    name = "maker_quote"
+    label = "Maker quote"
+    version = VERSION
+    status = "paper"
+    repeatable = True
+    blurb = "Rest behind the touch. Fill only if the bid trades through. No rebate credited."
+    shares = Decimal("5")
+
+    @property
+    def thesis(self) -> str:
+        return type(self).__doc__ or ""
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.tte_seconds < 25 or view.held("Up").size or view.held("Down").size:
+            return []
+        prob = _prob(view)
+        if prob is None:
+            return []
+        intents = []
+        for outcome, fair, book in (("Up", Decimal(f"{prob:.4f}"), view.up), ("Down", Decimal(f"{1-prob:.4f}"), view.down)):
+            if book.bid is None or book.ask is None:
+                continue
+            if book.ask - book.bid < view.tick * 2:
+                continue
+            price = book.bid
+            if price >= book.ask:
+                continue
+            if fair < price + Decimal("0.02"):
+                continue
+            if price < Decimal("0.02") or price > Decimal("0.95"):
+                continue
+            intents.append(Intent(
+                outcome=outcome, size=self.shares, max_price=price,
+                edge=fair - price, model_prob=float(fair),
+                reason=f"maker bid {outcome} at {price} fair={fair} (rebate 0, back of queue)",
+                style="maker",
+            ))
+        return intents[:1]

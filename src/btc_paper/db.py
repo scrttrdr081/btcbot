@@ -111,6 +111,54 @@ CREATE TABLE IF NOT EXISTS health (
   detail TEXT,
   updated_ms INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS strategy_registry (
+  name TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  version TEXT NOT NULL,
+  thesis TEXT,
+  params_json TEXT,
+  updated_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS strategy_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  status TEXT NOT NULL,
+  thesis TEXT,
+  params_json TEXT,
+  note TEXT,
+  created_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  run_id TEXT,
+  strategy TEXT NOT NULL,
+  version TEXT,
+  condition_id TEXT,
+  outcome TEXT,
+  action TEXT,
+  approved INTEGER NOT NULL,
+  limit_reason TEXT,
+  signal_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS research_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  kind TEXT,
+  title TEXT,
+  body TEXT
+);
+
+CREATE TABLE IF NOT EXISTS scorecards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  body_json TEXT NOT NULL
+);
 """
 
 
@@ -129,7 +177,18 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        order_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(orders)")}
+        if "action" not in order_cols:
+            self.conn.execute("ALTER TABLE orders ADD COLUMN action TEXT DEFAULT 'buy'")
+        if "style" not in order_cols:
+            self.conn.execute("ALTER TABLE orders ADD COLUMN style TEXT DEFAULT 'taker'")
+        pos_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(positions)")}
+        if "realized_pnl" not in pos_cols:
+            self.conn.execute("ALTER TABLE positions ADD COLUMN realized_pnl TEXT DEFAULT '0'")
 
     def close(self) -> None:
         self.conn.close()
@@ -257,14 +316,15 @@ class Database:
             """
             INSERT INTO orders (
               run_id, strategy, condition_id, outcome, decision_ms, ready_ms,
-              size, max_price, edge, model_prob, reason, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              size, max_price, edge, model_prob, reason, status, action, style
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["run_id"], row["strategy"], row["condition_id"], row["outcome"],
                 row["decision_ms"], row["ready_ms"], _f(row["size"]), _f(row["max_price"]),
                 _f(row.get("edge")), None if row.get("model_prob") is None else str(row["model_prob"]),
                 row.get("reason"), row["status"],
+                row.get("action") or "buy", row.get("style") or "taker",
             ),
         )
         self.conn.commit()
@@ -367,13 +427,15 @@ class Database:
             (run_id, condition_id),
         ).fetchall()
         for row in rows:
-            payout, pnl = settle_leg(
+            payout, leg_pnl = settle_leg(
                 Decimal(row["size"]),
                 Decimal(row["notional"]),
                 Decimal(row["fees"]),
                 row["outcome"],
                 winner,
             )
+            prior = Decimal(row["realized_pnl"] or "0") if "realized_pnl" in row.keys() else Decimal("0")
+            pnl = prior + leg_pnl
             self.conn.execute(
                 """
                 UPDATE positions
@@ -392,7 +454,7 @@ class Database:
             for row in self.conn.execute(
                 """
                 SELECT f.ts_ms, f.price, f.size, f.notional, f.fee,
-                       o.strategy, o.condition_id, o.outcome, o.reason, o.edge, o.status
+                       o.strategy, o.condition_id, o.outcome, o.reason, o.edge, o.status, o.action
                 FROM fills f JOIN orders o ON o.id = f.order_id
                 WHERE o.run_id=?
                 ORDER BY f.id DESC LIMIT ?
@@ -408,3 +470,184 @@ class Database:
                 "SELECT DISTINCT run_id FROM positions ORDER BY run_id"
             )
         ]
+
+    def reduce_leg(
+        self,
+        *,
+        run_id: str,
+        strategy: str,
+        condition_id: str,
+        outcome: str,
+        size: Decimal,
+        proceeds: Decimal,
+        fee: Decimal,
+        now_ms: int,
+        reason: str,
+    ) -> Decimal | None:
+        """Sell ``size`` shares. Returns realized P&L for the clip, or None if the position is too small."""
+        row = self.conn.execute(
+            """
+            SELECT * FROM positions
+            WHERE run_id=? AND strategy=? AND condition_id=? AND outcome=? AND status='open'
+            """,
+            (run_id, strategy, condition_id, outcome),
+        ).fetchone()
+        if row is None:
+            return None
+        held = Decimal(row["size"])
+        if held <= 0 or size > held + Decimal("0.0000001"):
+            return None
+        sold = min(size, held)
+        frac = sold / held
+        cost = (Decimal(row["notional"]) + Decimal(row["fees"])) * frac
+        realized = proceeds - fee - cost
+        prior = Decimal(row["realized_pnl"] or "0")
+        new_realized = prior + realized
+        new_size = held - sold
+        if new_size <= Decimal("0.0000001"):
+            self.conn.execute(
+                """
+                UPDATE positions
+                SET size='0', notional='0', fees='0', realized_pnl=?, pnl=?,
+                    status='closed', closed_ms=?, reason=?
+                WHERE id=?
+                """,
+                (_f(new_realized), _f(new_realized), now_ms, reason, row["id"]),
+            )
+        else:
+            new_notional = Decimal(row["notional"]) * (Decimal(1) - frac)
+            new_fees = Decimal(row["fees"]) * (Decimal(1) - frac)
+            avg = new_notional / new_size if new_size else None
+            self.conn.execute(
+                """
+                UPDATE positions
+                SET size=?, notional=?, fees=?, avg_price=?, realized_pnl=?, reason=?
+                WHERE id=?
+                """,
+                (_f(new_size), _f(new_notional), _f(new_fees), _f(avg), _f(new_realized), reason, row["id"]),
+            )
+        self.conn.commit()
+        return realized
+
+    def record_approval(self, row: dict) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO approvals (
+              ts_ms, run_id, strategy, version, condition_id, outcome, action,
+              approved, limit_reason, signal_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["ts_ms"], row.get("run_id"), row["strategy"], row.get("version"),
+                row.get("condition_id"), row.get("outcome"), row.get("action"),
+                1 if row["approved"] else 0, row.get("limit_reason"), row.get("signal_reason"),
+            ),
+        )
+        self.conn.commit()
+
+    def approvals(self, limit: int = 80, strategy: str | None = None) -> list[dict]:
+        if strategy:
+            rows = self.conn.execute(
+                "SELECT * FROM approvals WHERE strategy=? ORDER BY id DESC LIMIT ?",
+                (strategy, limit),
+            )
+        else:
+            rows = self.conn.execute("SELECT * FROM approvals ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(row) for row in rows]
+
+    def upsert_strategy(self, name: str, status: str, version: str, thesis: str, params_json: str, now_ms: int, note: str) -> None:
+        current = self.conn.execute(
+            "SELECT status, version FROM strategy_registry WHERE name=?", (name,)
+        ).fetchone()
+        if current is not None and current["status"] == "retired":
+            status = "retired"
+        changed = current is None or current["version"] != version
+        self.conn.execute(
+            """
+            INSERT INTO strategy_registry (name, status, version, thesis, params_json, updated_ms)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+              status=excluded.status,
+              version=excluded.version,
+              thesis=excluded.thesis,
+              params_json=excluded.params_json,
+              updated_ms=excluded.updated_ms
+            """,
+            (name, status, version, thesis, params_json, now_ms),
+        )
+        if changed:
+            self.conn.execute(
+                """
+                INSERT INTO strategy_versions (name, version, status, thesis, params_json, note, created_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (name, version, status, thesis, params_json, note, now_ms),
+            )
+        self.conn.commit()
+
+    def strategies(self) -> list[dict]:
+        return [dict(row) for row in self.conn.execute("SELECT * FROM strategy_registry ORDER BY name")]
+
+    def strategy(self, name: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM strategy_registry WHERE name=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def versions(self, name: str) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM strategy_versions WHERE name=? ORDER BY id", (name,)
+            )
+        ]
+
+    def paper_names(self) -> set[str]:
+        return {
+            row["name"]
+            for row in self.conn.execute("SELECT name FROM strategy_registry WHERE status='paper'")
+        }
+
+    def add_research(self, ts_ms: int, kind: str, title: str, body: str) -> None:
+        self.conn.execute(
+            "INSERT INTO research_log (ts_ms, kind, title, body) VALUES (?, ?, ?, ?)",
+            (ts_ms, kind, title, body),
+        )
+        self.conn.commit()
+
+    def research(self, limit: int = 40) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM research_log ORDER BY id DESC LIMIT ?", (limit,)
+            )
+        ]
+
+    def add_scorecard(self, ts_ms: int, body: dict) -> None:
+        import json
+        self.conn.execute(
+            "INSERT INTO scorecards (ts_ms, body_json) VALUES (?, ?)",
+            (ts_ms, json.dumps(body)),
+        )
+        self.conn.commit()
+
+    def latest_scorecard(self) -> dict | None:
+        import json
+        row = self.conn.execute("SELECT * FROM scorecards ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None:
+            return None
+        body = json.loads(row["body_json"])
+        body["ts_ms"] = row["ts_ms"]
+        return body
+
+    def spread_stats(self, since_ms: int) -> dict:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS n,
+                   AVG(CASE WHEN up_ask IS NOT NULL AND up_bid IS NOT NULL
+                            THEN CAST(up_ask AS REAL) - CAST(up_bid AS REAL) END) AS up_spread,
+                   SUM(CASE WHEN up_ask IS NOT NULL AND CAST(up_ask AS REAL) <= 0.10 THEN 1 ELSE 0 END) AS cheap_up,
+                   SUM(CASE WHEN down_ask IS NOT NULL AND CAST(down_ask AS REAL) <= 0.10 THEN 1 ELSE 0 END) AS cheap_down
+            FROM snapshots WHERE ts_ms >= ?
+            """,
+            (since_ms,),
+        ).fetchone()
+        return dict(row) if row else {"n": 0}

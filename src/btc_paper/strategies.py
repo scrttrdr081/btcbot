@@ -23,6 +23,7 @@ Wallet behavior
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_DOWN
+from pathlib import Path
 
 from btc_paper.fees import taker_fee
 from btc_paper.probs import p_finish_up
@@ -55,8 +56,11 @@ def _edge(prob: float, ask: Decimal, size: Decimal, view: MarketView) -> Decimal
 class DoNothing:
     name = "do_nothing"
     label = "Do nothing"
+    version = "1"
+    status = "paper"
     repeatable = False
-    blurb = "Control. Never sends an order, so its P&L stays at zero."
+    thesis = "Control. Never sends an order, so its P&L stays at zero."
+    blurb = thesis
 
     def decide(self, view: MarketView) -> list[Intent]:
         return []
@@ -67,6 +71,12 @@ class GaziPosted:
 
     name = "gazi_posted"
     label = "Posted rules"
+    version = "1"
+    status = "paper"
+    thesis = (
+        "The paid Grok post's operational rule: 5-minute markets, about two "
+        "minutes left, 5 cents of edge after the taker fee, never above 70 cents."
+    )
     repeatable = False
     blurb = (
         "5-minute markets, about two minutes left, 5 cents of edge after the "
@@ -137,6 +147,12 @@ class GaziWallet:
 
     name = "gazi_wallet"
     label = "Wallet pairs"
+    version = "1"
+    status = "paper"
+    thesis = (
+        "The linked wallet buys a cheap leg early and the other side only "
+        "when the all-in pair stays under 97 cents. One leg alone can lose."
+    )
     repeatable = True
     blurb = (
         "What the linked wallet's recent fills look like: buy a side at 49¢ "
@@ -211,5 +227,25 @@ class GaziWallet:
         )
 
 
-def build_strategies(stake: Decimal = POSTED_STAKE) -> list:
-    return [GaziPosted(stake=stake), GaziWallet(), DoNothing()]
+def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None) -> list:
+    from btc_paper.strategies_phase2 import (
+        CrossWindow,
+        FairValue,
+        LateMomentum,
+        MakerQuote,
+        PairArb,
+        ReversalParams,
+        ReversalScalp,
+    )
+
+    return [
+        ReversalScalp(ReversalParams.load(data_dir)),
+        FairValue(stake),
+        LateMomentum(stake),
+        CrossWindow(stake),
+        PairArb(),
+        MakerQuote(),
+        GaziPosted(stake=stake),
+        GaziWallet(),
+        DoNothing(),
+    ]

@@ -36,7 +36,7 @@ def combine_positions(rows: list[dict]) -> list[MarketResult]:
     """Collapse legs of one strategy in one market into a single result."""
     grouped: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
-        if row.get("status") != "settled":
+        if row.get("status") not in {"settled", "closed"}:
             continue
         key = (row["strategy"], row["condition_id"])
         grouped[key].append(row)
@@ -67,6 +67,28 @@ def combine_positions(rows: list[dict]) -> list[MarketResult]:
         )
     results.sort(key=lambda item: item.settled_ms)
     return results
+
+
+def wilson_interval(wins: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson interval for a win rate. None when there are no trades."""
+    if n <= 0:
+        return None
+    p = wins / n
+    denom = 1.0 + z * z / n
+    center = (p + z * z / (2 * n)) / denom
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def mean_pnl_interval(pnls: list[Decimal], z: float = 1.96) -> tuple[float, float] | None:
+    """Normal interval for the mean P&L per market. Needs two results."""
+    if len(pnls) < 2:
+        return None
+    values = [float(item) for item in pnls]
+    mean = sum(values) / len(values)
+    var = sum((item - mean) ** 2 for item in values) / (len(values) - 1)
+    half = z * math.sqrt(var / len(values))
+    return mean - half, mean + half
 
 
 def settle_leg(size: Decimal, notional: Decimal, fees: Decimal, outcome: str, winner: str) -> tuple[Decimal, Decimal]:

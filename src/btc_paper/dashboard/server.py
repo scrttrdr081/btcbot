@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from btc_paper.config import Settings
 from btc_paper.db import Database
@@ -17,6 +19,49 @@ from btc_paper.metrics import combine_positions, summarize
 from btc_paper.strategies import build_strategies
 
 HTML = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+COOKIE = "desk_session"
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>BTC paper desk</title>
+<style>
+body{margin:0;background:#12160f;color:#f3ecd8;font:16px/1.4 Georgia,serif;display:grid;place-items:center;min-height:100vh}
+form{width:min(420px,92vw);background:#1c2418;border:1px solid #31402c;border-radius:12px;padding:22px}
+h1{font-weight:500;font-size:26px;margin:0 0 8px}
+p{color:#9aa58f;margin:0 0 16px}
+input{width:100%;padding:10px;border-radius:8px;border:1px solid #31402c;background:#12160f;color:#f3ecd8;font:15px ui-monospace,monospace}
+button{margin-top:12px;background:#e3b15a;color:#12160f;border:0;border-radius:8px;padding:8px 14px;font:15px Georgia,serif}
+.err{color:#e38972}
+</style></head><body><form method="post" action="/login">
+<h1>BTC paper desk</h1>
+<p>Paper only. This page is password protected because it is meant to be reachable over the network.</p>
+<p class="err" id="msg"></p>
+<input id="pw" type="password" name="password" autocomplete="current-password" required>
+<button type="submit">Open the desk</button>
+</form>
+<script>
+document.querySelector("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const response = await fetch("/login", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({password: document.getElementById("pw").value}),
+  });
+  if (response.ok) location.href = "/";
+  else document.getElementById("msg").textContent = "Wrong password.";
+};
+</script>
+</body></html>"""
+
+
+def _seal(password: str) -> str:
+    return hmac.new(password.encode(), b"btc-paper-desk-v2", hashlib.sha256).hexdigest()
+
+
+def _authed(request: Request, password: str) -> bool:
+    if not password:
+        return False
+    presented = request.cookies.get(COOKIE, "")
+    return hmac.compare_digest(presented, _seal(password))
 
 
 def _d(value: object) -> str:
@@ -145,18 +190,126 @@ def build_payload(db: Database, run_id: str) -> dict:
     }
 
 
+def _leaderboard(database: Database, run_id: str) -> list[dict]:
+    from btc_paper.metrics import combine_positions, mean_pnl_interval, summarize, wilson_interval
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    results = combine_positions(database.positions(run_id))
+    meta = {row["name"]: row for row in database.strategies()}
+    rows = []
+    names = list(meta) or sorted({item.strategy for item in results})
+    for name in names:
+        chosen = [item for item in results if item.strategy == name]
+        summary = summarize(chosen, today)
+        ci = wilson_interval(summary.wins, summary.trades)
+        mean_ci = mean_pnl_interval([item.pnl for item in chosen])
+        info = meta.get(name, {})
+        rows.append({
+            "strategy": name,
+            "label": info.get("name", name),
+            "version": info.get("version"),
+            "status": info.get("status", "paper"),
+            "thesis": info.get("thesis"),
+            "trades": summary.trades,
+            "wins": summary.wins,
+            "win_rate": summary.win_rate,
+            "win_ci": ci,
+            "total_pnl": format(summary.total_pnl, "f"),
+            "today_pnl": format(summary.today_pnl, "f"),
+            "fees": format(summary.fees, "f"),
+            "max_drawdown": format(summary.max_drawdown, "f"),
+            "mean_ci": mean_ci,
+            "sharpe": summary.sharpe,
+            "sharpe_note": summary.sharpe_note,
+        })
+    rows.sort(key=lambda item: (item["trades"], float(item["total_pnl"])), reverse=True)
+    return rows
+
+
 def create_app(db: Database | None = None) -> FastAPI:
     settings = Settings.from_env()
     database = db or Database(settings.db_path)
+    password = settings.dashboard_password
     app = FastAPI(title="BTC paper desk", docs_url=None, redoc_url=None)
 
+    @app.middleware("http")
+    async def require_password(request: Request, call_next):
+        if not password:
+            return HTMLResponse(
+                LOGIN_HTML.replace(
+                    'id="msg"></p>',
+                    'id="msg">Set DASHBOARD_PASSWORD before exposing this port.</p>',
+                ),
+                status_code=503,
+            )
+        if request.url.path == "/login":
+            return await call_next(request)
+        if _authed(request, password):
+            return await call_next(request)
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"error": "login required"}, status_code=401)
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form() -> str:
+        return LOGIN_HTML
+
+    @app.post("/login")
+    async def login_submit(request: Request):
+        payload = await request.json()
+        given = str(payload.get("password") or "")
+        if hmac.compare_digest(
+            hashlib.sha256(given.encode()).hexdigest(),
+            hashlib.sha256(password.encode()).hexdigest(),
+        ):
+            response = JSONResponse({"ok": True})
+            response.set_cookie(COOKIE, _seal(password), httponly=True, samesite="lax", path="/")
+            return response
+        return JSONResponse({"ok": False}, status_code=401)
+
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/s/{name}", response_class=HTMLResponse)
+    @app.get("/approvals", response_class=HTMLResponse)
+    @app.get("/research", response_class=HTMLResponse)
+    @app.get("/review", response_class=HTMLResponse)
     def index() -> str:
         return HTML
 
     @app.get("/api/desk")
     def desk(run: str = "live") -> JSONResponse:
         return JSONResponse(build_payload(database, run))
+
+    @app.get("/api/leaderboard")
+    def leaderboard(run: str = "live") -> JSONResponse:
+        return JSONResponse({"rows": _leaderboard(database, run), "live_trading": False})
+
+    @app.get("/api/strategy/{name}")
+    def strategy_page(name: str, run: str = "live") -> JSONResponse:
+        meta = database.strategy(name)
+        if meta is None:
+            return JSONResponse({"error": "unknown strategy"}, status_code=404)
+        fills = [row for row in database.recent_fills(run, 200) if row["strategy"] == name]
+        positions = [row for row in database.positions(run) if row["strategy"] == name]
+        return JSONResponse({
+            "strategy": meta,
+            "versions": database.versions(name),
+            "fills": fills,
+            "positions": positions[-40:],
+            "approvals": database.approvals(40, name),
+        })
+
+    @app.get("/api/approvals")
+    def approvals() -> JSONResponse:
+        return JSONResponse({"rows": database.approvals(100)})
+
+    @app.get("/api/research")
+    def research() -> JSONResponse:
+        return JSONResponse({"rows": database.research(40)})
+
+    @app.get("/api/review")
+    def review() -> JSONResponse:
+        card = database.latest_scorecard()
+        return JSONResponse({"scorecard": card})
 
     return app
 

@@ -1,8 +1,107 @@
 # BTC paper desk
 
+Paper-only desk for Polymarket BTC 5-minute and 15-minute up/down markets.
+It does not place orders. `LIVE_TRADING_ENABLED=true` still raises before any
+trading client is constructed.
+
+SQLite and logs live in `data/` (override with `DATA_DIR`). That directory is
+not `build`, `dist`, `out`, `target`, or `.cache`.
+
+## Deploy on one Linux machine
+
+Docker:
+
+```bash
+cp .env.example .env
+# edit .env and set DASHBOARD_PASSWORD
+docker compose up --build -d
+```
+
+The desk is on port 8741. Four processes share `./data`: runner, researcher,
+reviewer, dashboard.
+
+Without Docker, and without systemd:
+
+```bash
+cp .env.example .env
+# edit .env and set DASHBOARD_PASSWORD
+chmod +x scripts/start.sh scripts/stop.sh
+./scripts/start.sh
+```
+
+`scripts/start.sh` creates `.venv` if needed, installs this package and
+`supervisor`, and runs `supervisord -n -c supervisord.conf`. Stop it with
+`./scripts/stop.sh`. Process logs are `data/runner.log`, `data/researcher.log`,
+`data/reviewer.log`, and `data/dashboard.log`.
+
+Run the pieces by hand:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]" && pip install supervisor
+export DASHBOARD_PASSWORD='choose-one'
+export LIVE_TRADING_ENABLED=false
+export DATA_DIR="$PWD/data"
+pytest
+python -m btc_paper
+python -m btc_paper.roles.researcher
+python -m btc_paper.roles.reviewer
+python -m btc_paper.dashboard
+```
+
+Open `http://<host>:8741` and enter `DASHBOARD_PASSWORD`. Leave the port
+firewalled until that password is set. An empty password makes the dashboard
+return 503 instead of serving the book.
+
+Replay stored books:
+
+```bash
+python -m btc_paper.backtest
+python -m btc_paper.backtest --strategy reversal_scalp
+```
+
+To retire a strategy without deleting its history:
+
+```bash
+sqlite3 data/paper.sqlite "UPDATE strategy_registry SET status='retired' WHERE name='pair_arb';"
+```
+
+Restart the runner after that. Retired rows are not switched back to paper
+on the next start. Versions are appended to `strategy_versions`.
+
+The owner's reversal band can be changed in `.env` (`REVERSAL_*`) or in
+`data/strategy_params.json` under the key `reversal_scalp`. The JSON file wins.
+
+## Strategies
+
+Each one has its own fills, P&L, and the text reason stored on the order.
+The approver logs a separate yes/no against the stake, daily-loss, and
+losing-day limits. The reviewer ranks them and will not call a sample of
+fewer than 15 settled markets anything but insufficient. It suggests
+retirement only when there are at least 30 and the mean-P&L interval is
+entirely below zero. It does not retire them itself.
+
+| Name | Thesis |
+| --- | --- |
+| `reversal_scalp` | After a move that is large versus recent volatility in the first two minutes, buy the side offered at 5–10 cents and sell it into the bid at a take-profit (default 20 cents, or 2× entry) or in the last 25 seconds. This is the owner's discretionary rule. Thresholds are configurable. |
+| `fair_value` | A zero-drift model from spot, the published price to beat, time left, and short-term volatility. Buy when that probability beats the ask by 4 cents after the taker fee, and hold to resolution. The spot feed is not Chainlink, so the hurdle is there on purpose. |
+| `late_momentum` | In the last 20–75 seconds, a lead of about 1.25 standard deviations is hard for the ending 60-second TWAP to give back. Buy the leader if the ask is still under 85 cents. |
+| `cross_window` | The 5-minute book reprices faster than the 15-minute book on the same move. Buy the 15-minute side when the 5-minute mid is at least 8 cents through its ask and spot agrees. |
+| `pair_arb` | Buy Up and Down on the same snapshot when both asks plus taker fees cost under 99 cents. The pair pays $1. A missed second leg is a directional leftover, and the fill log shows it. |
+| `maker_quote` | Rest a bid at the touch when fair value is at least 2 cents higher, at the back of the queue. Fill only if the best bid trades strictly through that price. Makers pay no fee; that part is verified. A rebate is not credited: `rebateRate` on the market is the pool fraction, and the account's maker tier is not something this process can see. |
+| `gazi_posted` | The paid post's rule: 5-minute markets, about two minutes left, 5 cents of edge after fees, never above 70 cents, $15. |
+| `gazi_wallet` | The linked wallet's shape: a cheap leg early, the other side only if the all-in pair stays under 97 cents. |
+| `do_nothing` | Control. Its P&L stays at zero. |
+
+## Roles
+
+- **Researcher** (`python -m btc_paper.roles.researcher`) reads the last hour of snapshots every five minutes, writes spread and cheap-side counts, and counts how many signals each strategy would have raised. It does not send those signals to the executor.
+- **Runner** collects public books and runs every registry row whose status is `paper`.
+- **Approver** is a module the runner calls before a paper order is stored. Every decision is a row in `approvals`.
+- **Reviewer** (`python -m btc_paper.roles.reviewer`) writes a scorecard every ten minutes.
+
 Phase 1 of a Polymarket BTC up/down desk. It watches the live 5-minute and
-15-minute markets, stores the book and a public BTC print, and paper-trades
-two rules taken from the @gaziozmn1 post and from the wallet that post links.
+15-minute markets, stores the book and a public BTC print, and paper-trades.
 It does not place orders and it does not need a private key.
 
 ## What it does

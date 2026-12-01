@@ -15,8 +15,8 @@ def _env(name: str, default: str) -> str:
     return raw.strip()
 
 
-def _flag(name: str) -> bool:
-    return _env(name, "false").lower() in {"1", "true", "yes", "on"}
+def _flag(name: str, default: str = "false") -> bool:
+    return _env(name, default).lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class Settings:
     snapshot_retention_hours: int
     dashboard_host: str
     dashboard_port: int
+    dashboard_password: str
     live_trading_enabled: bool
     risk_limits_enabled: bool
     max_stake_usdc: Decimal
@@ -57,8 +58,9 @@ class Settings:
             snapshot_retention_hours=int(_env("SNAPSHOT_RETENTION_HOURS", "336")),
             dashboard_host=_env("DASHBOARD_HOST", "0.0.0.0"),
             dashboard_port=int(_env("DASHBOARD_PORT", "8741")),
+            dashboard_password=_env("DASHBOARD_PASSWORD", ""),
             live_trading_enabled=_flag("LIVE_TRADING_ENABLED"),
-            risk_limits_enabled=_flag("RISK_LIMITS_ENABLED"),
+            risk_limits_enabled=_flag("RISK_LIMITS_ENABLED", "true"),
             max_stake_usdc=Decimal(_env("MAX_STAKE_USDC", "25")),
             max_daily_loss_usdc=Decimal(_env("MAX_DAILY_LOSS_USDC", "100")),
             kill_switch=_flag("KILL_SWITCH"),

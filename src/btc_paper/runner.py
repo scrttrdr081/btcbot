@@ -15,7 +15,9 @@ from btc_paper.db import Database
 from btc_paper.engine import PaperSession, make_view
 from btc_paper.live import live_trading_enabled
 from btc_paper.metrics import combine_positions, daily_pnl, losing_day_streak
+from btc_paper.registry import active_strategies, sync_registry
 from btc_paper.risk import RiskConfig
+from btc_paper.roles.approver import Approver
 from btc_paper.strategies import build_strategies
 from btc_paper.types import Holding
 
@@ -56,15 +58,18 @@ def _holdings(rows: list[dict], strategy: str, condition_id: str) -> dict[str, H
 
 
 async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
-    strategies = build_strategies(settings.paper_stake_usdc)
-    risk = RiskConfig(
+    strategies = build_strategies(settings.paper_stake_usdc, settings.data_dir)
+    sync_registry(db, strategies, "runner start")
+    strategies = active_strategies(db, strategies)
+    approver = Approver(RiskConfig(
         enabled=settings.risk_limits_enabled,
         max_stake_usdc=settings.max_stake_usdc,
         max_daily_loss_usdc=settings.max_daily_loss_usdc,
         kill_switch=settings.kill_switch,
         pause_after_losing_days=settings.pause_after_losing_days,
-    )
-    session = PaperSession(db, "live", settings.paper_latency_ms, risk)
+    ))
+    session = PaperSession(db, "live", settings.paper_latency_ms, approver)
+    session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
     last_prune = 0.0
     while not collector._stop.is_set():
         started = time.time()
@@ -88,14 +93,13 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
 
 
 def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
-    if settings.risk_limits_enabled:
-        from datetime import datetime, timezone
+    from datetime import datetime, timezone
 
-        today = datetime.now(timezone.utc).date().isoformat()
-        results = combine_positions(db.positions("live"))
-        days = daily_pnl(results)
-        session.daily_pnl = days.get(today, Decimal("0"))
-        session.losing_days = losing_day_streak(days, today)
+    today = datetime.now(timezone.utc).date().isoformat()
+    results = combine_positions(db.positions("live"))
+    days = daily_pnl(results)
+    session.daily_pnl = days.get(today, Decimal("0"))
+    session.losing_days = losing_day_streak(days, today)
     books = collector.books()
     session.fill_due(now_ms, books)
     rows = db.open_positions("live")
@@ -113,6 +117,7 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
         _record_snapshot(db, collector, market, now_ms)
         if market.closed or not (market.start_ts <= now_s < market.end_ts):
             continue
+        sibling = _sibling(collector, market, now_s)
         for strategy in strategies:
             view = make_view(
                 market,
@@ -122,11 +127,28 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
                 collector.spot.source,
                 _holdings(rows, strategy.name, market.condition_id),
                 now_ms,
+                sibling_duration=sibling[0],
+                sibling_up_mid=sibling[1],
+                sibling_tte=sibling[2],
             )
             intents = strategy.decide(view)
             if intents:
                 session.submit(view, strategy.name, strategy.repeatable, intents, now_ms)
                 rows = db.open_positions("live")
+
+
+def _sibling(collector: Collector, market: TrackedMarket, now_s: float):
+    other = "5m" if market.duration == "15m" else "15m"
+    for candidate in collector.markets.values():
+        if candidate.duration != other or candidate.closed:
+            continue
+        if not (candidate.start_ts <= now_s < candidate.end_ts):
+            continue
+        if candidate.up.bid is None or candidate.up.ask is None:
+            continue
+        mid = (candidate.up.bid + candidate.up.ask) / 2
+        return other, mid, candidate.end_ts - now_s
+    return None, None, None
 
 
 def _record_snapshot(db: Database, collector: Collector, market: TrackedMarket, now_ms: int) -> None:
@@ -166,7 +188,7 @@ def main() -> None:
     settings = Settings.from_env()
     if live_trading_enabled():
         log.warning(
-            "LIVE_TRADING_ENABLED is set, but phase 1 will not place orders. "
+            "LIVE_TRADING_ENABLED is set, but this build will not place orders. "
             "The flag does not turn trading on."
         )
     else:

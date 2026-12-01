@@ -60,6 +60,9 @@ class MarketView:
     min_size: Decimal
     holdings: dict[str, Holding] = field(default_factory=dict)
     now_ms: int = 0
+    sibling_duration: str | None = None
+    sibling_up_mid: Decimal | None = None
+    sibling_tte: float | None = None
 
     def held(self, outcome: str) -> Holding:
         return self.holdings.get(outcome, Holding(Decimal("0"), Decimal("0")))
@@ -67,12 +70,21 @@ class MarketView:
 
 @dataclass(frozen=True)
 class Intent:
+    """A proposed paper order.
+
+    ``max_price`` is the most a buy will pay, or the least a sell will accept.
+    ``style`` is ``taker`` (cross the book) or ``maker`` (rest, back of queue).
+    ``action`` is ``buy`` or ``sell``. Live routing is not an action this type can express.
+    """
+
     outcome: str
     size: Decimal
     max_price: Decimal
     edge: Decimal | None
     model_prob: float | None
     reason: str
+    action: str = "buy"
+    style: str = "taker"
 
 
 def sort_levels(

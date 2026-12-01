@@ -15,6 +15,7 @@ from btc_paper.db import Database
 from btc_paper.engine import PaperSession, make_view
 from btc_paper.metrics import combine_positions, summarize
 from btc_paper.risk import RiskConfig
+from btc_paper.roles.approver import Approver
 from btc_paper.strategies import build_strategies
 from btc_paper.types import Holding, SideBook, sort_levels
 
@@ -65,8 +66,8 @@ def replay(db: Database, run_id: str, names: set[str] | None, latency_ms: int, s
     if not snaps:
         return {"run_id": run_id, "snapshots": 0, "results": []}
     strategies = [item for item in build_strategies(stake) if names is None or item.name in names]
-    risk = RiskConfig(False, Decimal("25"), Decimal("100"), False, 3)
-    session = PaperSession(db, run_id, latency_ms, risk)
+    approver = Approver(RiskConfig(False, Decimal("25"), Decimal("100"), False, 3))
+    session = PaperSession(db, run_id, latency_ms, approver)
     by_ts: dict[int, list[dict]] = defaultdict(list)
     for snap in snaps:
         by_ts[int(snap["ts_ms"])].append(snap)
