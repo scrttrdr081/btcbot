@@ -85,6 +85,7 @@
   <div class="title">PAPER <span>// BTC 5m · 15m</span></div>
   <nav id="nav"></nav>
   <div class="spacer"></div>
+  <div class="stat" id="livepnl"><b>LIVE P&amp;L</b><strong>—</strong></div>
   <div class="stat" id="spot"><b>BTC SPOT</b><strong>—</strong></div>
   <div class="stat" id="m5"><b>5m UP / DOWN</b><strong>—</strong></div>
   <div class="stat" id="m15"><b>15m UP / DOWN</b><strong>—</strong></div>
@@ -154,9 +155,14 @@ function paintMarkets(data) {
 
 function strategyRow(r) {
   const stateClass = r.state === "in a trade" ? "in" : r.state === "has results" ? "results" : r.state === "control" ? "control" : "";
-  const pnlClass = !r.trades ? "" : Number(r.total_pnl) < 0 ? "neg" : "pos";
-  const pnl = r.trades ? money(r.total_pnl) : "—";
-  const holds = (r.open || []).slice(0, 2).map(p => `${p.outcome} ${Number(p.size).toFixed(0)} @ ${Number(p.avg_price).toFixed(2)}`).join(" · ");
+  const live = Number(r.live_pnl);
+  const pnlClass = !Number.isFinite(live) || live === 0 ? "" : live < 0 ? "neg" : "pos";
+  const pnl = Number.isFinite(live) ? money(live) : "—";
+  const settledNote = r.trades ? `settled ${money(r.total_pnl)}` : "nothing settled";
+  const holds = (r.open || []).slice(0, 2).map(p => {
+    const mark = p.mark == null ? "" : ` ${money(p.mark)}`;
+    return `${p.outcome} ${Number(p.size).toFixed(0)} @ ${Number(p.avg_price).toFixed(2)}${mark}`;
+  }).join(" · ");
   const extra = r.open_count > 2 ? ` · +${r.open_count - 2}` : "";
   const waiting = r.state === "control" ? "Does not trade. This row stays at zero so the others have a comparison." : (r.last_order ? r.last_order.reason : "Watching the live book. No setup yet.");
   const note = holds ? holds + extra : waiting;
@@ -164,8 +170,8 @@ function strategyRow(r) {
   return `<a class="row" href="/s/${r.strategy}">
     <div><div class="name">${r.label}</div><div class="state ${stateClass}">${r.state.toUpperCase()}</div></div>
     <div class="thesis">${line}</div>
-    <div><div class="k">SETTLED</div><div>${r.trades}</div></div>
-    <div><div class="k">P&L</div><div class="pnl ${pnlClass}">${pnl}</div></div>
+    <div><div class="k">SETTLED</div><div>${r.trades}</div><div class="k">${settledNote}</div></div>
+    <div><div class="k">LIVE P&amp;L</div><div class="pnl ${pnlClass}">${pnl}${r.live_unmarked ? "*" : ""}</div></div>
     <div class="hold"><div class="k">${holds ? "OPEN" : "LAST"}</div>${note}</div>
   </a>`;
 }
@@ -174,6 +180,12 @@ async function desk() {
   const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
   if (!data || !board) return;
   paintMarkets(data);
+  const total = (board.rows || []).reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
+  const totalEl = document.querySelector("#livepnl strong");
+  if (totalEl) {
+    totalEl.textContent = money(total);
+    totalEl.className = total < 0 ? "neg" : total > 0 ? "pos" : "";
+  }
   const fills = (data.recent || []).slice(0, 8).map(f => `${f.strategy} ${f.outcome} @ ${f.price}`).join("   ·   ");
   document.getElementById("app").innerHTML = `
     <div class="tape"><b>PAPER FILLS</b> ${fills || "none yet"}</div>

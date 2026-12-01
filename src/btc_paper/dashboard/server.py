@@ -220,12 +220,43 @@ def build_payload(db: Database, run_id: str) -> dict:
     }
 
 
+def _leg_mark(row: dict, snap: dict | None) -> Decimal | None:
+    if not snap:
+        return None
+    bid = snap.get("up_bid") if row.get("outcome") == "Up" else snap.get("down_bid")
+    if bid in (None, ""):
+        other = snap.get("down_bid") if row.get("outcome") == "Up" else snap.get("up_bid")
+        # A one-sided book at 95 cents or more means this side has no bid. Mark it at zero.
+        if other in (None, "") or Decimal(other) < Decimal("0.95"):
+            return None
+        bid = "0"
+    return Decimal(row["size"]) * Decimal(bid) - Decimal(row["notional"]) - Decimal(row["fees"])
+
+
+def _live_pnl(settled: Decimal, held: list[dict], books: dict[str, dict]) -> tuple[Decimal, list[tuple[dict, Decimal | None]], bool]:
+    """Settled P&L plus open marks at the current bid. Unmarked legs are flagged."""
+    total = settled
+    marked: list[tuple[dict, Decimal | None]] = []
+    unmarked = False
+    for row in held:
+        prior = Decimal(row.get("realized_pnl") or "0")
+        mark = _leg_mark(row, books.get(row["condition_id"]))
+        marked.append((row, mark))
+        total += prior
+        if mark is None:
+            unmarked = True
+        else:
+            total += mark
+    return total, marked, unmarked
+
+
 def _leaderboard(database: Database, run_id: str) -> list[dict]:
     from btc_paper.metrics import combine_positions, mean_pnl_interval, summarize, wilson_interval
     from btc_paper.strategies import build_strategies
 
     today = datetime.now(timezone.utc).date().isoformat()
     results = combine_positions(database.positions(run_id))
+    latest_books = {row["condition_id"]: row for row in database.latest_snapshots()}
     meta = {row["name"]: row for row in database.strategies()}
     catalog = build_strategies()
     opens: dict[str, list] = {}
@@ -256,6 +287,7 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
         summary = summarize(chosen, today)
         info = meta.get(name, {})
         held = opens.get(name, [])
+        live_pnl, live_open, unmarked = _live_pnl(summary.total_pnl, held, latest_books)
         if name == "do_nothing":
             state = "control"
         elif held:
@@ -278,6 +310,8 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
             "win_rate": summary.win_rate,
             "win_ci": wilson_interval(summary.wins, summary.trades),
             "total_pnl": format(summary.total_pnl, "f"),
+            "live_pnl": format(live_pnl, "f"),
+            "live_unmarked": unmarked,
             "today_pnl": format(summary.today_pnl, "f"),
             "fees": format(summary.fees, "f"),
             "max_drawdown": format(summary.max_drawdown, "f"),
@@ -292,8 +326,9 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
                     "avg_price": row["avg_price"],
                     "title": row["title"],
                     "reason": row["reason"],
+                    "mark": None if mark is None else format(mark, "f"),
                 }
-                for row in held[:4]
+                for row, mark in live_open[:4]
             ],
             "last_order": None if recent is None else {
                 "status": recent["status"],
