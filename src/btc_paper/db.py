@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -159,6 +160,22 @@ CREATE TABLE IF NOT EXISTS scorecards (
   ts_ms INTEGER NOT NULL,
   body_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS wallet_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  address TEXT NOT NULL,
+  name TEXT,
+  realized_pnl TEXT,
+  fees TEXT,
+  btc_markets INTEGER,
+  pair_markets INTEGER,
+  median_pair_cost TEXT,
+  one_sided INTEGER,
+  one_sided_pnl TEXT,
+  pair_pnl TEXT,
+  suggestion TEXT
+);
 """
 
 
@@ -172,13 +189,27 @@ class Database:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA busy_timeout=5000")
+        # The desk serves several requests at once. One shared connection
+        # throws InterfaceError under that load and the page looks frozen.
+        self._local = threading.local()
         self.conn.executescript(SCHEMA)
         self._migrate()
         self.conn.commit()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            self._local.conn = conn
+        return conn
 
     def _migrate(self) -> None:
         order_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(orders)")}
@@ -612,6 +643,31 @@ class Database:
             (ts_ms, kind, title, body),
         )
         self.conn.commit()
+
+    def add_wallet_report(self, row: dict) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO wallet_reports (
+              ts_ms, address, name, realized_pnl, fees, btc_markets, pair_markets,
+              median_pair_cost, one_sided, one_sided_pnl, pair_pnl, suggestion
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["ts_ms"], row["address"], row.get("name"), row.get("realized_pnl"),
+                row.get("fees"), row.get("btc_markets"), row.get("pair_markets"),
+                row.get("median_pair_cost"), row.get("one_sided"), row.get("one_sided_pnl"),
+                row.get("pair_pnl"), row.get("suggestion"),
+            ),
+        )
+        self.conn.commit()
+
+    def wallet_reports(self, limit: int = 30) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM wallet_reports ORDER BY id DESC LIMIT ?", (limit,)
+            )
+        ]
 
     def research(self, limit: int = 40) -> list[dict]:
         return [

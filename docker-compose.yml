@@ -39,6 +39,19 @@ services:
       - ./data:/app/data
     restart: unless-stopped
 
+  wallet_tracker:
+    build: .
+    command: python -m btc_paper.roles.wallet_tracker
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /app/data
+      LIVE_TRADING_ENABLED: "false"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
   dashboard:
     build: .
     command: python -m btc_paper.dashboard

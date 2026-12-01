@@ -1,4 +1,5 @@
 import json
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -108,4 +109,25 @@ def test_replay_fills_the_next_book_and_settles_pnl(tmp_path: Path):
     # 10 Up shares pay $10. Both legs cost about 0.40 plus a small fee.
     assert pnl > Decimal("1")
     assert Decimal(report["total_pnl"]) == pnl
+    db.close()
+
+
+def test_desk_reads_do_not_share_one_sqlite_connection(tmp_path):
+    db = Database(tmp_path / "threads.sqlite")
+    errors = []
+
+    def read() -> None:
+        try:
+            for _ in range(40):
+                db.positions("live")
+                db.wallet_reports(5)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=read) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
     db.close()

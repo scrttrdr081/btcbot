@@ -231,10 +231,10 @@ class FairValue:
 
     name = "fair_value"
     label = "Fair value"
-    version = VERSION
+    version = "3"
     status = "paper"
     repeatable = False
-    blurb = "Buy when the volatility model beats the ask by 4 cents after the taker fee."
+    blurb = "Buy when the model beats the ask by 4 cents, and skip a side the book has already marked dead."
     thesis = blurb
     min_edge = Decimal("0.04")
 
@@ -250,7 +250,13 @@ class FairValue:
         best: Intent | None = None
         for outcome, prob, book in (("Up", prob_up, view.up), ("Down", 1 - prob_up, view.down)):
             ask = book.ask
-            if ask is None or ask > Decimal("0.90") or ask < Decimal("0.02"):
+            other = view.down if outcome == "Up" else view.up
+            # A 2-cent ask against a 99-cent other side is the book saying this
+            # side is already dead. The exchange-spot model has been wrong there
+            # and the resulting share count is huge. Leave those quotes alone.
+            if ask is None or ask > Decimal("0.90") or ask < Decimal("0.15"):
+                continue
+            if other.ask is not None and other.ask >= Decimal("0.90"):
                 continue
             if book.ask_size < view.min_size:
                 continue

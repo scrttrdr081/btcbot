@@ -99,6 +99,7 @@ entirely below zero. It does not retire them itself.
 - **Runner** collects public books and runs every registry row whose status is `paper`.
 - **Approver** is a module the runner calls before a paper order is stored. Every decision is a row in `approvals`.
 - **Reviewer** (`python -m btc_paper.roles.reviewer`) writes a scorecard every ten minutes.
+- **Wallet scout** (`python -m btc_paper.roles.wallet_tracker`) reads public leaderboard wallets and the viniangusso account every 15 minutes. It writes what their recent Bitcoin 5-minute and 15-minute closes look like, and it replays one leader-hold rule on our own books. A rule is called proven only after 30 of our settled markets are still ahead after taker fees. The scout does not turn a strategy on and does not send orders.
 
 Phase 1 of a Polymarket BTC up/down desk. It watches the live 5-minute and
 15-minute markets, stores the book and a public BTC print, and paper-trades.

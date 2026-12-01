@@ -90,6 +90,7 @@
   <div class="stat" id="m5"><b>5m UP / DOWN</b><strong>—</strong></div>
   <div class="stat" id="m15"><b>15m UP / DOWN</b><strong>—</strong></div>
   <div class="stat" id="clock"><b>UTC</b><strong>—</strong></div>
+  <div class="stat" id="pulse"><b>FEED</b><strong>—</strong></div>
   <div class="off">ORDERS OFF</div>
 </header>
 <main id="app"></main>
@@ -98,6 +99,8 @@ const metaToken = document.querySelector('meta[name="desk-token"]');
 if (metaToken && metaToken.content) sessionStorage.setItem("desk", metaToken.content);
 const deskToken = sessionStorage.getItem("desk") || "";
 let path = location.pathname;
+let feedAt = 0;
+let markets = [];
 
 const money = (n) => {
   const x = Number(n);
@@ -109,6 +112,21 @@ const when = (ms) => ms ? new Date(ms).toISOString().slice(11, 16) : "";
 function tickClock() {
   const el = document.querySelector("#clock strong");
   if (el) el.textContent = new Date().toISOString().slice(11, 19);
+  const age = feedAt ? (Date.now() - feedAt) / 1000 : null;
+  const pulse = document.querySelector("#pulse strong");
+  if (pulse) {
+    pulse.textContent = age == null ? "—" : age < 6 ? "LIVE" : Math.round(age) + "s";
+    pulse.className = age != null && age < 6 ? "pos" : "neg";
+  }
+  if (!markets.length || !feedAt) return;
+  const elapsed = (Date.now() - feedAt) / 1000;
+  for (const dur of ["5m", "15m"]) {
+    const m = markets.find(x => x.duration === dur && x.tte > 0);
+    const box = document.querySelector(dur === "5m" ? "#m5 strong" : "#m15 strong");
+    if (!box || !m) continue;
+    const tte = Math.max(0, Number(m.tte) - elapsed);
+    box.textContent = `${m.up_ask || "—"} / ${m.down_ask || "—"} · ${tte.toFixed(0)}s`;
+  }
 }
 setInterval(tickClock, 1000);
 
@@ -133,14 +151,17 @@ window.addEventListener("popstate", () => { path = location.pathname; drawNav();
 
 async function get(url) {
   const headers = deskToken ? {"X-Desk-Token": deskToken} : {};
-  const response = await fetch(url, {cache: "no-store", headers});
+  const joiner = url.includes("?") ? "&" : "?";
+  const response = await fetch(url + joiner + "_=" + Date.now(), {cache: "no-store", headers});
   if (response.status === 401) { location.href = "/login"; return null; }
   if (!response.ok) throw new Error(response.status);
   return response.json();
 }
 
 function paintMarkets(data) {
-  const live = (data.markets || []).filter(m => m.tte != null && m.tte >= 0);
+  markets = (data.markets || []).filter(m => m.tte != null && m.tte >= 0);
+  feedAt = Date.now();
+  const live = markets;
   const spot = live.find(m => m.spot);
   const s = document.querySelector("#spot strong");
   if (s) s.textContent = spot && spot.spot ? "$" + Number(spot.spot).toLocaleString(undefined, {maximumFractionDigits: 0}) : "—";
@@ -187,9 +208,11 @@ async function desk() {
     totalEl.className = total < 0 ? "neg" : total > 0 ? "pos" : "";
   }
   const fills = (data.recent || []).slice(0, 8).map(f => `${f.strategy} ${f.outcome} @ ${f.price}`).join("   ·   ");
+  const y = window.scrollY;
   document.getElementById("app").innerHTML = `
     <div class="tape"><b>PAPER FILLS</b> ${fills || "none yet"}</div>
     <div class="rows">${board.rows.map(strategyRow).join("")}</div>`;
+  if (y) window.scrollTo(0, y);
 }
 
 function table(headers, rows) {
@@ -220,7 +243,10 @@ async function approvals() {
 async function research() {
   const data = await get("/api/research");
   if (!data) return;
-  document.getElementById("app").innerHTML = `<div class="panel page"><h2>RESEARCH</h2>${(data.rows || []).map(r => `<p><span class="k">${when(r.ts_ms)}</span><br>${r.body}</p>`).join("") || "<p>No notes yet.</p>"}</div>`;
+  const wallets = (data.wallets || []).map(w => `<tr><td>${when(w.ts_ms)}</td><td>${w.name || (w.address || "").slice(0, 10)}</td><td>${w.btc_markets || 0}</td><td>${w.pair_markets || 0}</td><td>${w.median_pair_cost || ""}</td><td class="left">${w.suggestion || ""}</td></tr>`).join("");
+  document.getElementById("app").innerHTML = `<div class="panel page"><h2>WALLETS</h2><p>Public Bitcoin 5-minute and 15-minute closes. A rule is proven only after 30 of our own settled markets stay ahead after taker fees.</p></div>`
+    + table(["Seen", "Wallet", "Markets", "Pairs", "Pair price", "Note"], wallets ? [wallets] : [`<tr><td colspan="6">No wallet pass yet.</td></tr>`])
+    + `<div class="panel page"><h2>RESEARCH</h2>${(data.rows || []).map(r => `<p><span class="k">${when(r.ts_ms)} ${r.kind || ""}</span><br>${r.body}</p>`).join("") || "<p>No notes yet.</p>"}</div>`;
 }
 
 async function review() {
@@ -241,8 +267,27 @@ function show() {
   const run = pages[path] || (path.startsWith("/s/") ? strategy : desk);
   run().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel">Could not load (${err}).</div>`; });
 }
-show();
-setInterval(() => { if (path === "/") desk().catch(() => {}); }, 4000);
+let inflight = false;
+async function refresh() {
+  if (inflight) return;
+  inflight = true;
+  try {
+    const run = pages[path] || (path.startsWith("/s/") ? strategy : desk);
+    await run();
+    if (path !== "/") {
+      const data = await get("/api/desk");
+      if (data) paintMarkets(data);
+    }
+  } catch (err) {
+    const pulse = document.querySelector("#pulse strong");
+    if (pulse) { pulse.textContent = "STALE"; pulse.className = "neg"; }
+    feedAt = 0;
+  } finally {
+    inflight = false;
+  }
+}
+refresh();
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>

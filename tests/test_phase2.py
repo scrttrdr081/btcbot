@@ -5,7 +5,7 @@ from btc_paper.fills import maker_bid_traded_through, simulate_sell
 from btc_paper.metrics import mean_pnl_interval, wilson_interval
 from btc_paper.roles.approver import Approver
 from btc_paper.risk import RiskConfig
-from btc_paper.strategies_phase2 import PairArb, ReversalParams, ReversalScalp
+from btc_paper.strategies_phase2 import FairValue, PairArb, ReversalParams, ReversalScalp
 from btc_paper.types import Holding, MarketView, SideBook
 
 
@@ -65,6 +65,17 @@ def test_reversal_buys_the_cheap_side_and_then_sells_the_bid():
 def test_reversal_skips_a_quiet_open():
     quiet = view(spot=Decimal("60010"), spot_twap=Decimal("60010"), down=book("0.48", "0.50"), up=book("0.48", "0.50"))
     assert ReversalScalp(ReversalParams(z_min=1.75)).decide(quiet) == []
+
+
+def test_fair_value_skips_a_side_the_book_has_marked_dead():
+    dead = view(
+        spot=Decimal("59000"), spot_twap=Decimal("59000"),
+        up=book("0.97", "0.99"), down=book("0.01", "0.02"),
+        tte_seconds=80,
+    )
+    assert FairValue().decide(dead) == []
+    live = FairValue().decide(view())
+    assert [item.outcome for item in live] == ["Up"]
 
 
 def test_pair_arb_requires_fees_under_a_dollar():

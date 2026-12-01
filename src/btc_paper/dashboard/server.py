@@ -353,12 +353,17 @@ def create_app(db: Database | None = None) -> FastAPI:
                 status_code=503,
             )
         if request.url.path == "/login":
-            return await call_next(request)
-        if _authed(request, password):
-            return await call_next(request)
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"error": "login required"}, status_code=401)
-        return RedirectResponse("/login", status_code=303)
+            response = await call_next(request)
+        elif _authed(request, password):
+            response = await call_next(request)
+        elif request.url.path.startswith("/api/"):
+            response = JSONResponse({"error": "login required"}, status_code=401)
+        else:
+            response = RedirectResponse("/login", status_code=303)
+        # A cached /api/desk response is what makes the page look frozen
+        # until a manual refresh.
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form() -> str:
@@ -426,7 +431,7 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/research")
     def research() -> JSONResponse:
-        return JSONResponse({"rows": database.research(40)})
+        return JSONResponse({"rows": database.research(40), "wallets": database.wallet_reports(12)})
 
     @app.get("/api/review")
     def review() -> JSONResponse:
