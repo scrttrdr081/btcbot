@@ -39,11 +39,10 @@
 </header>
 <main id="app"><p class="muted">Loading.</p></main>
 <script>
-const path = location.pathname;
-const links = [["/", "Desk"], ["/review", "Leaderboard"], ["/approvals", "Approver"], ["/research", "Research"], ["/review", "Review"]];
-document.getElementById("nav").innerHTML = [
-  ["/", "Desk"], ["/review", "Scorecard"], ["/approvals", "Approver"], ["/research", "Research"]
-].map(([href, label]) => `<a class="${path === href ? "on" : ""}" href="${href}">${label}</a>`).join("");
+const metaToken = document.querySelector('meta[name="desk-token"]');
+if (metaToken && metaToken.content) sessionStorage.setItem("desk", metaToken.content);
+const deskToken = sessionStorage.getItem("desk") || "";
+let path = location.pathname;
 
 const money = (n) => {
   const x = Number(n);
@@ -54,8 +53,26 @@ const pct = (n) => n == null ? "—" : (n * 100).toFixed(0) + "%";
 const ci = (pair) => !pair ? "—" : `${(pair[0]*100).toFixed(0)}–${(pair[1]*100).toFixed(0)}%`;
 const when = (ms) => ms ? new Date(ms).toISOString().slice(5, 19).replace("T", " ") : "";
 
+function drawNav() {
+  document.getElementById("nav").innerHTML = [
+    ["/", "Desk"], ["/review", "Scorecard"], ["/approvals", "Approver"], ["/research", "Research"]
+  ].map(([href, label]) => `<a class="${path === href ? "on" : ""}" href="${href}">${label}</a>`).join("");
+}
+drawNav();
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link || !link.getAttribute("href") || link.getAttribute("href").startsWith("http")) return;
+  event.preventDefault();
+  path = link.getAttribute("href");
+  history.pushState({}, "", path);
+  drawNav();
+  show();
+});
+window.addEventListener("popstate", () => { path = location.pathname; drawNav(); show(); });
+
 async function get(url) {
-  const response = await fetch(url, {cache: "no-store"});
+  const headers = deskToken ? {"X-Desk-Token": deskToken} : {};
+  const response = await fetch(url, {cache: "no-store", headers});
   if (response.status === 401) { location.href = "/login"; return null; }
   if (!response.ok) throw new Error(response.status);
   return response.json();
@@ -124,10 +141,13 @@ async function review() {
 }
 
 const pages = {"/": desk, "/approvals": approvals, "/research": research, "/review": review};
-(pages[path] || (path.startsWith("/s/") ? strategy : desk))().catch((err) => {
-  document.getElementById("app").innerHTML = `<p class="neg">The desk could not load (${err}).</p>`;
-});
-if (path === "/") setInterval(() => desk().catch(() => {}), 8000);
+function show() {
+  (pages[path] || (path.startsWith("/s/") ? strategy : desk))().catch((err) => {
+    document.getElementById("app").innerHTML = `<p class="neg">The desk could not load (${err}).</p>`;
+  });
+}
+show();
+setInterval(() => { if (path === "/") desk().catch(() => {}); }, 8000);
 </script>
 </body>
 </html>

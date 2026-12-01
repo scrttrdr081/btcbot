@@ -40,7 +40,12 @@ button{{margin-top:12px;background:#e3b15a;color:#12160f;border:0;border-radius:
 <p class="err">{message}</p>
 <input type="password" name="password" autocomplete="current-password" required>
 <button type="submit">Open the desk</button>
-</form></body></html>"""
+</form>
+<script>
+const saved = sessionStorage.getItem("desk");
+if (saved) location.replace("/?t=" + encodeURIComponent(saved));
+</script>
+</body></html>"""
 
 
 def _seal(password: str) -> str:
@@ -62,11 +67,31 @@ async def _posted_password(request: Request) -> str:
     return values[0]
 
 
+def _match(candidate: str, seal: str) -> bool:
+    if len(candidate) != len(seal):
+        return False
+    return hmac.compare_digest(candidate, seal)
+
+
 def _authed(request: Request, password: str) -> bool:
+    """Cookie, header, or ?t= all count. The port proxy drops Set-Cookie on redirects."""
     if not password:
         return False
-    presented = request.cookies.get(COOKIE, "")
-    return hmac.compare_digest(presented, _seal(password))
+    seal = _seal(password)
+    presented = (
+        request.cookies.get(COOKIE, ""),
+        request.headers.get("x-desk-token", ""),
+        request.query_params.get("t", ""),
+    )
+    return any(_match(item, seal) for item in presented)
+
+
+def _app_html(token: str) -> str:
+    return HTML.replace(
+        "</head>",
+        f'<meta name="desk-token" content="{token}"></head>',
+        1,
+    )
 
 
 def _d(value: object) -> str:
@@ -263,16 +288,15 @@ def create_app(db: Database | None = None) -> FastAPI:
             hashlib.sha256(given.encode()).hexdigest(),
             hashlib.sha256(password.encode()).hexdigest(),
         ):
-            secure = request.url.scheme == "https" or (
-                request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
-            )
-            response = RedirectResponse("/", status_code=303)
+            # Return the desk directly. A 303 makes the port proxy follow the
+            # redirect itself and drop the Set-Cookie, which looks like a bad password.
+            token = _seal(password)
+            response = HTMLResponse(_app_html(token))
             response.set_cookie(
                 COOKIE,
-                _seal(password),
+                token,
                 httponly=True,
                 samesite="lax",
-                secure=secure,
                 path="/",
                 max_age=60 * 60 * 24 * 14,
             )
@@ -284,7 +308,10 @@ def create_app(db: Database | None = None) -> FastAPI:
     @app.get("/approvals", response_class=HTMLResponse)
     @app.get("/research", response_class=HTMLResponse)
     @app.get("/review", response_class=HTMLResponse)
-    def index() -> str:
+    def index(request: Request) -> str:
+        token = request.query_params.get("t", "")
+        if _match(token, _seal(password)):
+            return _app_html(token)
         return HTML
 
     @app.get("/api/desk")
