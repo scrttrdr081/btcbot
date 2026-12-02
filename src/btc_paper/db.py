@@ -177,6 +177,35 @@ CREATE TABLE IF NOT EXISTS setup_grades (
   reason TEXT
 );
 
+CREATE TABLE IF NOT EXISTS trade_journal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id INTEGER UNIQUE,
+  closed_ms INTEGER NOT NULL,
+  run_id TEXT,
+  strategy TEXT NOT NULL,
+  condition_id TEXT,
+  duration TEXT,
+  title TEXT,
+  outcome TEXT,
+  size TEXT,
+  entry TEXT,
+  notional TEXT,
+  fees TEXT,
+  edge TEXT,
+  model_prob TEXT,
+  reason TEXT,
+  winner TEXT,
+  pnl TEXT
+);
+
+CREATE TABLE IF NOT EXISTS strategy_iterations (
+  name TEXT PRIMARY KEY,
+  parent TEXT NOT NULL,
+  allowed_json TEXT NOT NULL,
+  note TEXT,
+  created_ms INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS wallet_reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts_ms INTEGER NOT NULL,
@@ -354,7 +383,19 @@ class Database:
         return [dict(row) for row in rows]
 
     def prune_snapshots(self, older_than_ms: int) -> int:
-        cur = self.conn.execute("DELETE FROM snapshots WHERE ts_ms < ?", (older_than_ms,))
+        """Drop old books only for markets we never traded.
+
+        Positions, orders, fills, grades, and the trade journal are not pruned.
+        """
+        cur = self.conn.execute(
+            """
+            DELETE FROM snapshots
+            WHERE ts_ms < ?
+              AND condition_id NOT IN (SELECT DISTINCT condition_id FROM positions)
+              AND condition_id NOT IN (SELECT DISTINCT condition_id FROM trade_journal)
+            """,
+            (older_than_ms,),
+        )
         self.conn.commit()
         return cur.rowcount
 
@@ -490,6 +531,50 @@ class Database:
                 WHERE id=?
                 """,
                 (winner, _f(payout), _f(pnl), closed_ms, row["id"]),
+            )
+            self.conn.execute(
+                """
+                INSERT INTO trade_journal (
+                  position_id, closed_ms, run_id, strategy, condition_id, duration, title,
+                  outcome, size, entry, notional, fees, edge, model_prob, reason, winner, pnl
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO NOTHING
+                """,
+                (
+                    row["id"], closed_ms, row["run_id"], row["strategy"], row["condition_id"],
+                    row["duration"], row["title"], row["outcome"], row["size"], row["avg_price"],
+                    row["notional"], row["fees"], row["edge"], row["model_prob"], row["reason"],
+                    winner, _f(pnl),
+                ),
+            )
+        if rows:
+            self.conn.commit()
+        return len(rows)
+
+    def backfill_journal(self) -> int:
+        """Copy settled trades that were closed before the journal existed."""
+        rows = self.conn.execute(
+            """
+            SELECT * FROM positions
+            WHERE status IN ('settled', 'closed')
+              AND id NOT IN (SELECT position_id FROM trade_journal WHERE position_id IS NOT NULL)
+            """
+        ).fetchall()
+        for row in rows:
+            self.conn.execute(
+                """
+                INSERT INTO trade_journal (
+                  position_id, closed_ms, run_id, strategy, condition_id, duration, title,
+                  outcome, size, entry, notional, fees, edge, model_prob, reason, winner, pnl
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO NOTHING
+                """,
+                (
+                    row["id"], row["closed_ms"] or 0, row["run_id"], row["strategy"], row["condition_id"],
+                    row["duration"], row["title"], row["outcome"], row["size"], row["avg_price"],
+                    row["notional"], row["fees"], row["edge"], row["model_prob"], row["reason"],
+                    row["winner"], row["pnl"],
+                ),
             )
         if rows:
             self.conn.commit()

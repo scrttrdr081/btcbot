@@ -59,7 +59,9 @@ def _holdings(rows: list[dict], strategy: str, condition_id: str) -> dict[str, H
 
 
 async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
-    strategies = build_strategies(settings.paper_stake_usdc, settings.data_dir)
+    from btc_paper.iterations import attach_iterations
+    db.backfill_journal()
+    strategies = attach_iterations(db, build_strategies(settings.paper_stake_usdc, settings.data_dir))
     sync_registry(db, strategies, "runner start")
     strategies = active_strategies(db, strategies)
     approver = Approver(RiskConfig(
@@ -93,7 +95,10 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
         if started - last_reload > 10:
             # The evolver turns a candidate on by writing status=paper.
             # Pick that up without a restart, and drop anything it retired.
-            strategies = active_strategies(db, build_strategies(settings.paper_stake_usdc, settings.data_dir))
+            from btc_paper.iterations import attach_iterations
+            strategies = active_strategies(
+                db, attach_iterations(db, build_strategies(settings.paper_stake_usdc, settings.data_dir)),
+            )
             session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
             last_reload = started
         try:

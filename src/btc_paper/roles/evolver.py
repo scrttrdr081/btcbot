@@ -54,6 +54,10 @@ def retire_losers(db: Database, now_ms: int) -> list[str]:
         note = f"Retired. {row['suggestion']} n={row['trades']} total {row['total_pnl']:.2f}."
         if db.set_strategy_status(row["strategy"], "retired", note, now_ms):
             notes.append(note.replace("Retired.", f"Retired {row['strategy']}.", 1))
+            from btc_paper.iterations import spawn_iteration
+            successor = spawn_iteration(db, row["strategy"], now_ms)
+            if successor:
+                notes.append(successor)
     return notes
 
 
