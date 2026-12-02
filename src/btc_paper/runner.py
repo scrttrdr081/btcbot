@@ -62,6 +62,8 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
     from btc_paper.iterations import attach_iterations
     from btc_paper.research_setups import load_research_setups
     db.backfill_journal()
+    from btc_paper.context import backfill_trade_context
+    backfill_trade_context(db)
     strategies = attach_iterations(db, build_strategies(settings.paper_stake_usdc, settings.data_dir))
     strategies.extend(load_research_setups(db))
     sync_registry(db, strategies, "runner start")

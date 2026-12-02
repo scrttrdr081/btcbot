@@ -31,6 +31,11 @@ def window_mst(start_ts: int, end_ts: int) -> str:
     )
 
 
+def mst_hour(ms: int) -> int:
+    """Hour 0–23 in MST. Used to see which clock hours a strategy makes money."""
+    return datetime.fromtimestamp(ms / 1000, tz=MST).hour
+
+
 def mst_day(ms: int | None = None) -> str:
     """Calendar day in MST. Used for the daily P&L bucket."""
     moment = now_mst() if ms is None else datetime.fromtimestamp(ms / 1000, tz=MST)

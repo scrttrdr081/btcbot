@@ -385,8 +385,19 @@ async function research() {
   const data = await get("/api/research");
   if (!data) return;
   const wallets = (data.wallets || []).map(w => `<tr><td>${when(w.ts_ms)}</td><td>${w.name || (w.address || "").slice(0, 10)}</td><td>${w.btc_markets || 0}</td><td>${w.pair_markets || 0}</td><td>${w.median_pair_cost || ""}</td><td class="left">${w.suggestion || ""}</td></tr>`).join("");
+  const contextRows = (kind) => (data.conditions || []).filter(row => row.kind === kind).map(row => {
+    const pnl = Number(row.pnl);
+    const rate = row.win_rate == null ? "—" : Math.round(row.win_rate * 100) + "%";
+    return `<tr><td>${row.label || row.strategy}</td><td class="left">${row.when}</td><td>${row.trades}</td><td>${rate}</td><td class="${pnl < 0 ? "neg" : "pos"}">${money(pnl)}</td></tr>`;
+  }).join("");
+  const hours = contextRows("hour");
+  const liquidity = contextRows("liquidity");
   document.getElementById("app").innerHTML = `<div class="panel page"><h2>WALLETS</h2><p>Public Bitcoin 5-minute and 15-minute closes. A rule is proven only after 30 of our own settled markets stay ahead after taker fees.</p></div>`
     + table(["Seen", "Wallet", "Markets", "Pairs", "Pair price", "Note"], wallets ? [wallets] : [`<tr><td colspan="6">No wallet pass yet.</td></tr>`])
+    + `<div class="panel page"><h2>TIME OF DAY</h2><p>Settled P&amp;L by the MST hour the trade was opened. The table grows with every close.</p></div>`
+    + table(["Strategy", "Hour", "Trades", "Win rate", "P&L"], hours ? [hours] : [`<tr><td colspan="5">No hour has been logged yet.</td></tr>`])
+    + `<div class="panel page"><h2>BTC BOOK LIQUIDITY</h2><p>Settled P&amp;L by the USDC sitting on the ask at entry. Thin is under $25, normal is $25 to $200, deep is $200 or more.</p></div>`
+    + table(["Strategy", "Book", "Trades", "Win rate", "P&L"], liquidity ? [liquidity] : [`<tr><td colspan="5">No liquidity has been logged yet.</td></tr>`])
     + `<div class="panel page"><h2>RESEARCH</h2>${(data.rows || []).map(r => `<p><span class="k">${when(r.ts_ms)} ${r.kind || ""}</span><br>${r.body}</p>`).join("") || "<p>No notes yet.</p>"}</div>`;
 }
 

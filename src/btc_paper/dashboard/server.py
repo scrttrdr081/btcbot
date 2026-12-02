@@ -601,7 +601,21 @@ def create_app(db: Database | None = None) -> FastAPI:
 
         notes = [row for row in database.research(80) if not mentions(row)][:40]
         wallets = [row for row in database.wallet_reports(20) if not mentions(row)][:12]
-        return JSONResponse({"rows": notes, "wallets": wallets})
+        from btc_paper.context import condition_report
+        from btc_paper.strategies import build_strategies
+
+        labels = {item.name: getattr(item, "label", item.name) for item in build_strategies()}
+        stored = [
+            dict(row)
+            for row in database.conn.execute(
+                "SELECT * FROM strategy_conditions ORDER BY kind, strategy, bucket"
+            )
+            if row["strategy"] not in gone
+        ]
+        conditions = condition_report(stored)
+        for item in conditions:
+            item["label"] = labels.get(item["strategy"], item["strategy"])
+        return JSONResponse({"rows": notes, "wallets": wallets, "conditions": conditions})
 
     @app.get("/api/review")
     def review() -> JSONResponse:

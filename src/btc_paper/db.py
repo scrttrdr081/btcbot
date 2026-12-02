@@ -195,7 +195,21 @@ CREATE TABLE IF NOT EXISTS trade_journal (
   model_prob TEXT,
   reason TEXT,
   winner TEXT,
-  pnl TEXT
+  pnl TEXT,
+  hour_mst INTEGER,
+  liq_touch TEXT,
+  liq_book TEXT,
+  liq_bucket TEXT
+);
+
+CREATE TABLE IF NOT EXISTS strategy_conditions (
+  strategy TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  trades INTEGER NOT NULL,
+  wins INTEGER NOT NULL,
+  pnl TEXT NOT NULL,
+  PRIMARY KEY (strategy, kind, bucket)
 );
 
 CREATE TABLE IF NOT EXISTS research_proposals (
@@ -278,6 +292,23 @@ class Database:
         pos_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(positions)")}
         if "realized_pnl" not in pos_cols:
             self.conn.execute("ALTER TABLE positions ADD COLUMN realized_pnl TEXT DEFAULT '0'")
+        for column, typed in (
+            ("hour_mst", "INTEGER"),
+            ("liq_touch", "TEXT"),
+            ("liq_book", "TEXT"),
+            ("liq_bucket", "TEXT"),
+        ):
+            if column not in pos_cols:
+                self.conn.execute(f"ALTER TABLE positions ADD COLUMN {column} {typed}")
+        journal_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(trade_journal)")}
+        for column, typed in (
+            ("hour_mst", "INTEGER"),
+            ("liq_touch", "TEXT"),
+            ("liq_book", "TEXT"),
+            ("liq_bucket", "TEXT"),
+        ):
+            if column not in journal_cols:
+                self.conn.execute(f"ALTER TABLE trade_journal ADD COLUMN {column} {typed}")
 
     def close(self) -> None:
         self.conn.close()
@@ -470,18 +501,23 @@ class Database:
             (run_id, strategy, condition_id, outcome),
         ).fetchone()
         if row is None:
+            from btc_paper.context import context_for
+
             avg = notional / size if size else None
+            ctx = context_for(self, condition_id, outcome, now_ms)
             self.conn.execute(
                 """
                 INSERT INTO positions (
                   run_id, strategy, condition_id, duration, title, outcome,
-                  size, notional, fees, avg_price, opened_ms, edge, model_prob, reason, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+                  size, notional, fees, avg_price, opened_ms, edge, model_prob, reason, status,
+                  hour_mst, liq_touch, liq_book, liq_bucket
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
                 """,
                 (
                     run_id, strategy, condition_id, duration, title, outcome,
                     _f(size), _f(notional), _f(fee), _f(avg), now_ms,
                     _f(edge), None if model_prob is None else str(model_prob), reason,
+                    ctx["hour_mst"], _f(ctx["liq_touch"]), _f(ctx["liq_book"]), ctx["liq_bucket"],
                 ),
             )
         else:
@@ -545,23 +581,11 @@ class Database:
                 """,
                 (winner, _f(payout), _f(pnl), closed_ms, row["id"]),
             )
-            self.conn.execute(
-                """
-                INSERT INTO trade_journal (
-                  position_id, closed_ms, run_id, strategy, condition_id, duration, title,
-                  outcome, size, entry, notional, fees, edge, model_prob, reason, winner, pnl
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(position_id) DO NOTHING
-                """,
-                (
-                    row["id"], closed_ms, row["run_id"], row["strategy"], row["condition_id"],
-                    row["duration"], row["title"], row["outcome"], row["size"], row["avg_price"],
-                    row["notional"], row["fees"], row["edge"], row["model_prob"], row["reason"],
-                    winner, _f(pnl),
-                ),
-            )
+            self._insert_journal(row, closed_ms, _f(pnl), winner)
         if rows:
             self.conn.commit()
+            from btc_paper.context import refresh_conditions
+            refresh_conditions(self)
         return len(rows)
 
     def backfill_journal(self) -> int:
@@ -574,24 +598,33 @@ class Database:
             """
         ).fetchall()
         for row in rows:
-            self.conn.execute(
-                """
-                INSERT INTO trade_journal (
-                  position_id, closed_ms, run_id, strategy, condition_id, duration, title,
-                  outcome, size, entry, notional, fees, edge, model_prob, reason, winner, pnl
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(position_id) DO NOTHING
-                """,
-                (
-                    row["id"], row["closed_ms"] or 0, row["run_id"], row["strategy"], row["condition_id"],
-                    row["duration"], row["title"], row["outcome"], row["size"], row["avg_price"],
-                    row["notional"], row["fees"], row["edge"], row["model_prob"], row["reason"],
-                    row["winner"], row["pnl"],
-                ),
-            )
+            self._insert_journal(row, row["closed_ms"] or 0, row["pnl"], row["winner"])
         if rows:
             self.conn.commit()
         return len(rows)
+
+    def _insert_journal(self, row, closed_ms, pnl, winner) -> None:
+        keys = row.keys()
+        self.conn.execute(
+            """
+            INSERT INTO trade_journal (
+              position_id, closed_ms, run_id, strategy, condition_id, duration, title,
+              outcome, size, entry, notional, fees, edge, model_prob, reason, winner, pnl,
+              hour_mst, liq_touch, liq_book, liq_bucket
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(position_id) DO NOTHING
+            """,
+            (
+                row["id"], closed_ms, row["run_id"], row["strategy"], row["condition_id"],
+                row["duration"], row["title"], row["outcome"], row["size"], row["avg_price"],
+                row["notional"], row["fees"], row["edge"], row["model_prob"], row["reason"],
+                winner, pnl,
+                row["hour_mst"] if "hour_mst" in keys else None,
+                row["liq_touch"] if "liq_touch" in keys else None,
+                row["liq_book"] if "liq_book" in keys else None,
+                row["liq_bucket"] if "liq_bucket" in keys else None,
+            ),
+        )
 
     def recent_fills(self, run_id: str = "live", limit: int = 30) -> list[dict]:
         return [
@@ -672,6 +705,13 @@ class Database:
                 (_f(new_size), _f(new_notional), _f(new_fees), _f(avg), _f(new_realized), reason, row["id"]),
             )
         self.conn.commit()
+        if new_size <= Decimal("0.0000001"):
+            closed = self.conn.execute("SELECT * FROM positions WHERE id=?", (row["id"],)).fetchone()
+            if closed is not None:
+                self._insert_journal(closed, now_ms, _f(new_realized), closed["winner"])
+                self.conn.commit()
+                from btc_paper.context import refresh_conditions
+                refresh_conditions(self)
         return realized
 
     def record_setup(self, row: dict) -> None:
