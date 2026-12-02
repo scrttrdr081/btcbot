@@ -32,8 +32,8 @@
   .title { color: var(--mag); letter-spacing: 0.08em; }
   .title span { color: var(--muted); }
   nav { display: flex; gap: 14px; margin-left: 8px; }
-  nav a { color: var(--muted); letter-spacing: 0.06em; }
-  nav a.on { color: var(--ink); border-bottom: 2px solid var(--mag); padding-bottom: 2px; }
+  nav a, a.edge { color: var(--muted); letter-spacing: 0.06em; }
+  nav a.on, a.edge.on { color: var(--ink); border-bottom: 2px solid var(--mag); padding-bottom: 2px; }
   .spacer { flex: 1; }
   .stat { text-align: right; }
   .stat b { display: block; color: var(--muted); font-weight: 500; font-size: 10px; letter-spacing: 0.12em; }
@@ -63,6 +63,8 @@
   .state.results { color: var(--green); }
   .state.control { color: var(--muted); }
   .state.candidate { color: var(--amber); }
+  .state.retired { color: var(--red); }
+  .row.retired { grid-template-columns: minmax(200px, 280px) 110px 150px minmax(260px, 1.6fr); }
   .thesis { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .pnl { font-size: 22px; font-weight: 650; }
   .pos { color: var(--green); } .neg { color: var(--red); }
@@ -109,6 +111,7 @@
   <div class="stat" id="clock"><b>MST</b><strong>—</strong></div>
   <div class="stat" id="pulse"><b>FEED</b><strong>—</strong></div>
   <div class="off">ORDERS OFF</div>
+  <a class="edge" id="retired-link" href="/retired">RETIRED</a>
 </header>
 <main id="app"></main>
 <script>
@@ -158,6 +161,8 @@ function drawNav() {
   document.getElementById("nav").innerHTML = [
     ["/dashboard", "DASHBOARD"], ["/strategies", "STRATEGIES"], ["/review", "SCORECARD"], ["/approvals", "APPROVALS"], ["/research", "RESEARCH"]
   ].map(([href, label]) => `<a class="${current === href ? "on" : ""}" href="${href}">${label}</a>`).join("");
+  const edge = document.getElementById("retired-link");
+  if (edge) edge.className = "edge" + (current === "/retired" ? " on" : "");
 }
 drawNav();
 document.addEventListener("click", (event) => {
@@ -281,7 +286,8 @@ async function dashboard() {
   const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
   if (!data || !board) return;
   paintMarkets(data);
-  const bookTotal = (board.rows || []).reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
+  const active = (board.rows || []).filter(row => row.status !== "retired");
+  const bookTotal = active.reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
   const totalEl = document.querySelector("#livepnl strong");
   if (totalEl) {
     totalEl.textContent = money(bookTotal);
@@ -290,7 +296,7 @@ async function dashboard() {
   const byPnl = (value) => Number.isFinite(Number(value)) ? Number(value) : Number.NEGATIVE_INFINITY;
   const open = (board.trades || []).slice().sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
   const inTrade = new Set(open.map(trade => trade.strategy));
-  const resting = (board.rows || []).filter(row => !inTrade.has(row.strategy))
+  const resting = active.filter(row => !inTrade.has(row.strategy))
     .sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
   const y = window.scrollY;
   document.getElementById("app").innerHTML = `
@@ -306,7 +312,8 @@ async function desk() {
   const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
   if (!data || !board) return;
   paintMarkets(data);
-  const total = (board.rows || []).reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
+  const active = (board.rows || []).filter(row => row.status !== "retired");
+  const total = active.reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
   const totalEl = document.querySelector("#livepnl strong");
   if (totalEl) {
     totalEl.textContent = money(total);
@@ -316,7 +323,7 @@ async function desk() {
   const y = window.scrollY;
   document.getElementById("app").innerHTML = `
     <div class="tape"><b>PAPER FILLS</b> ${fills || "none yet"}</div>
-    <div class="rows">${board.rows.map(strategyRow).join("")}</div>`;
+    <div class="rows">${active.map(strategyRow).join("")}</div>`;
   if (y) window.scrollTo(0, y);
 }
 
@@ -324,11 +331,40 @@ function table(headers, rows) {
   return `<div class="panel page"><table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
+function retiredRow(r) {
+  const pnl = Number(r.total_pnl);
+  const pnlClass = !Number.isFinite(pnl) || pnl === 0 ? "" : pnl < 0 ? "neg" : "pos";
+  const reason = r.retired_reason || "Retired. No note was stored.";
+  return `<div class="row retired">
+    <div><div class="name">${r.label}</div><div class="state retired">RETIRED</div></div>
+    <div><div class="k">TRADES</div><div>${r.trades}</div></div>
+    <div><div class="k">P&amp;L</div><div class="pnl ${pnlClass}">${money(pnl)}</div></div>
+    <div class="hold"><div class="k">WHY</div>${reason}</div>
+  </div>`;
+}
+
+async function retiredPage() {
+  const data = await get("/api/retired");
+  if (!data) return;
+  const rows = data.rows || [];
+  const y = window.scrollY;
+  document.getElementById("app").innerHTML = `
+    <div class="panel page"><h2>RETIRED</h2><p>Taken off paper. They do not trade, and they are not listed anywhere else on this desk.</p></div>
+    <div class="rows">${rows.length ? rows.map(retiredRow).join("") : `<div class="panel">No model has been retired.</div>`}</div>`;
+  if (y) window.scrollTo(0, y);
+}
+
 async function strategy() {
   const name = path.split("/")[2];
   const data = await get("/api/strategy/" + encodeURIComponent(name));
   if (!data) return;
   const s = data.strategy;
+  if (s.status === "retired") {
+    path = "/retired";
+    history.replaceState({}, "", "/retired");
+    drawNav();
+    return retiredPage();
+  }
   const fills = (data.fills || []).map(f => `<tr><td>${when(f.ts_ms)}</td><td>${f.outcome}</td><td>${f.price}</td><td>${Number(f.size).toFixed(1)}</td><td>${f.fee}</td><td class="left">${f.reason || ""}</td></tr>`).join("");
   document.getElementById("app").innerHTML = `<div class="panel page"><h2>${s.name}</h2><p>${s.thesis || ""}</p></div>` + table(
     ["Time", "Side", "Price", "Shares", "Fee", "Why"],
@@ -367,7 +403,7 @@ async function review() {
   );
 }
 
-const pages = {"/": dashboard, "/dashboard": dashboard, "/strategies": desk, "/approvals": approvals, "/research": research, "/review": review};
+const pages = {"/": dashboard, "/dashboard": dashboard, "/strategies": desk, "/approvals": approvals, "/research": research, "/review": review, "/retired": retiredPage};
 function show() {
   const run = pages[path] || (path.startsWith("/s/") ? strategy : dashboard);
   run().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel">Could not load (${err}).</div>`; });
@@ -407,7 +443,8 @@ async function tickLivePnl() {
   if (marking || inflight) return;
   const onDash = path === "/" || path === "/dashboard";
   const onModels = path === "/strategies";
-  if (!onDash && !onModels) return;
+  const onRetired = path === "/retired";
+  if (!onDash && !onModels && !onRetired) return;
   marking = true;
   try {
     const data = await get("/api/live");
@@ -418,6 +455,7 @@ async function tickLivePnl() {
       account.textContent = money(total);
       account.className = total < 0 ? "neg" : total > 0 ? "pos" : "";
     }
+    if (onRetired) return;
     if (onModels) {
       const shown = [...document.querySelectorAll("a.row .state.in")].map(el => el.closest("a.row").dataset.strategy).sort().join(",");
       const need = (data.models || []).map(model => model.strategy).sort().join(",");

@@ -106,12 +106,34 @@ def _age(updated_ms: int | None, now_ms: int) -> float | None:
     return round((now_ms - int(updated_ms)) / 1000, 1)
 
 
+def _retired_index(database: Database) -> dict[str, dict]:
+    """Name, label, and the note written when the model was taken off paper."""
+    labels = {strategy.name: getattr(strategy, "label", strategy.name) for strategy in build_strategies()}
+    notes: dict[str, dict] = {}
+    for row in database.conn.execute(
+        "SELECT name, note, created_ms FROM strategy_versions WHERE status='retired' ORDER BY id"
+    ):
+        notes[row["name"]] = {"note": (row["note"] or "").strip(), "ts_ms": row["created_ms"]}
+    found: dict[str, dict] = {}
+    for row in database.strategies():
+        if row["status"] != "retired":
+            continue
+        note = notes.get(row["name"], {})
+        found[row["name"]] = {
+            "label": labels.get(row["name"], row["name"]),
+            "reason": note.get("note") or "Retired. No note was stored.",
+            "retired_ms": note.get("ts_ms"),
+        }
+    return found
+
+
 def build_payload(db: Database, run_id: str) -> dict:
     now_ms = int(time.time() * 1000)
     now_s = now_ms / 1000
     today = mst_day()
-    strategies = build_strategies()
-    positions = db.positions(run_id)
+    retired = _retired_index(db)
+    strategies = [item for item in build_strategies() if item.name not in retired]
+    positions = [row for row in db.positions(run_id) if row["strategy"] not in retired]
     results = combine_positions(positions)
     latest = {row["condition_id"]: row for row in db.latest_snapshots()}
     markets = []
@@ -175,6 +197,8 @@ def build_payload(db: Database, run_id: str) -> dict:
             })
     open_rows = []
     for row in db.open_positions(run_id):
+        if row["strategy"] in retired:
+            continue
         snap = latest.get(row["condition_id"], {})
         bid = snap.get("up_bid") if row["outcome"] == "Up" else snap.get("down_bid")
         mark = None
@@ -216,7 +240,7 @@ def build_payload(db: Database, run_id: str) -> dict:
         "markets": markets,
         "groups": groups,
         "open_positions": open_rows,
-        "recent": db.recent_fills(run_id, 24),
+        "recent": [row for row in db.recent_fills(run_id, 40) if row["strategy"] not in retired][:24],
     }
 
 
@@ -279,6 +303,7 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
     results = combine_positions(database.positions(run_id))
     latest_books = {row["condition_id"]: row for row in database.latest_snapshots()}
     meta = {row["name"]: row for row in database.strategies()}
+    retired = _retired_index(database)
     catalog = build_strategies()
     opens: dict[str, list] = {}
     for row in database.open_positions(run_id):
@@ -361,6 +386,8 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
                 "reason": recent["reason"],
                 "ts_ms": recent["decision_ms"],
             },
+            "retired_reason": retired.get(name, {}).get("reason") or "",
+            "retired_ms": retired.get(name, {}).get("retired_ms"),
         })
     return rows
 
@@ -369,6 +396,7 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
     """One row per open position: model, market, entry, and that position's live P&L."""
     from btc_paper.strategies import build_strategies
 
+    retired = _retired_index(database)
     labels = {strategy.name: strategy.label for strategy in build_strategies()}
     books = {row["condition_id"]: row for row in database.latest_snapshots()}
     windows = {
@@ -377,6 +405,8 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
     }
     trades = []
     for row in database.open_positions(run_id):
+        if row["strategy"] in retired:
+            continue
         mark = _leg_mark(row, books.get(row["condition_id"]))
         if mark is not None:
             mark += Decimal(row.get("realized_pnl") or "0")
@@ -406,8 +436,12 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
 
 
 def _equity(database: Database, run_id: str) -> list[dict]:
-    """Account P&L after each settled market, ending at the live mark."""
-    positions = database.positions(run_id)
+    """Active-book P&L after each settled market, ending at the live mark.
+
+    Retired models stay off this curve. Their results are only on the retired page.
+    """
+    retired = _retired_index(database)
+    positions = [row for row in database.positions(run_id) if row["strategy"] not in retired]
     results = combine_positions(positions)
     points: list[dict] = []
     total = Decimal("0")
@@ -419,6 +453,8 @@ def _equity(database: Database, run_id: str) -> list[dict]:
     books = {row["condition_id"]: row for row in database.latest_snapshots()}
     live = Decimal("0")
     for row in database.open_positions(run_id):
+        if row["strategy"] in retired:
+            continue
         mark = _leg_mark(row, books.get(row["condition_id"]))
         if mark is None:
             continue
@@ -487,6 +523,7 @@ def create_app(db: Database | None = None) -> FastAPI:
     @app.get("/approvals", response_class=HTMLResponse)
     @app.get("/research", response_class=HTMLResponse)
     @app.get("/review", response_class=HTMLResponse)
+    @app.get("/retired", response_class=HTMLResponse)
     def index(request: Request) -> str:
         token = request.query_params.get("t", "")
         if _match(token, _seal(password)):
@@ -501,7 +538,7 @@ def create_app(db: Database | None = None) -> FastAPI:
     def live_marks(run: str = "live") -> JSONResponse:
         """Open-trade marks and the live P&L of each model that is in one of them."""
         trades = _open_trades(database, run)
-        rows = _leaderboard(database, run)
+        rows = [row for row in _leaderboard(database, run) if row["status"] != "retired"]
         trading = {trade["strategy"] for trade in trades}
         models = [
             {"strategy": row["strategy"], "live_pnl": row["live_pnl"]}
@@ -517,12 +554,19 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/leaderboard")
     def leaderboard(run: str = "live") -> JSONResponse:
+        rows = [row for row in _leaderboard(database, run) if row["status"] != "retired"]
         return JSONResponse({
-            "rows": _leaderboard(database, run),
+            "rows": rows,
             "trades": _open_trades(database, run),
             "equity": _equity(database, run),
             "live_trading": False,
         })
+
+    @app.get("/api/retired")
+    def retired(run: str = "live") -> JSONResponse:
+        rows = [row for row in _leaderboard(database, run) if row["status"] == "retired"]
+        rows.sort(key=lambda row: row.get("retired_ms") or 0, reverse=True)
+        return JSONResponse({"rows": rows})
 
     @app.get("/api/strategy/{name}")
     def strategy_page(name: str, run: str = "live") -> JSONResponse:
@@ -541,15 +585,33 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/approvals")
     def approvals() -> JSONResponse:
-        return JSONResponse({"rows": database.approvals(100)})
+        gone = _retired_index(database)
+        rows = [row for row in database.approvals(160) if row["strategy"] not in gone][:100]
+        return JSONResponse({"rows": rows})
 
     @app.get("/api/research")
     def research() -> JSONResponse:
-        return JSONResponse({"rows": database.research(40), "wallets": database.wallet_reports(12)})
+        gone = _retired_index(database)
+        needles = [name.lower() for name in gone]
+        needles.extend(info["label"].lower() for info in gone.values() if info.get("label"))
+
+        def mentions(row: dict) -> bool:
+            blob = f"{row.get('title') or ''} {row.get('body') or ''} {row.get('suggestion') or ''}".lower()
+            return any(needle and needle in blob for needle in needles)
+
+        notes = [row for row in database.research(80) if not mentions(row)][:40]
+        wallets = [row for row in database.wallet_reports(20) if not mentions(row)][:12]
+        return JSONResponse({"rows": notes, "wallets": wallets})
 
     @app.get("/api/review")
     def review() -> JSONResponse:
         card = database.latest_scorecard()
+        gone = _retired_index(database)
+        if card is not None:
+            card["rows"] = [
+                row for row in card.get("rows") or []
+                if row.get("strategy") not in gone and row.get("status") != "retired"
+            ]
         return JSONResponse({"scorecard": card})
 
     return app
