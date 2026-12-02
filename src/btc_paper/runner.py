@@ -141,7 +141,8 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
         settled = db.settle(row["condition_id"], row["winner"], now_ms, "live")
         if settled:
             log.info("settled %s %s as %s", row["duration"], row["slug"], row["winner"])
-        now_s = now_ms / 1000
+    now_s = now_ms / 1000
+    for market in list(collector.markets.values()):
         if not (market.start_ts - 5 <= now_s <= market.end_ts + 15):
             continue
         if market.book_ms <= 0 or now_ms - market.book_ms > 15_000:

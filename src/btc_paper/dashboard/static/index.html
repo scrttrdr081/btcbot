@@ -188,7 +188,7 @@ function paintMarkets(data) {
   const live = markets;
   const spot = live.find(m => m.spot);
   const s = document.querySelector("#spot strong");
-  if (s) s.textContent = spot && spot.spot ? "$" + Number(spot.spot).toLocaleString(undefined, {maximumFractionDigits: 0}) : "—";
+  if (s) s.textContent = spot && spot.spot ? "$" + Number(spot.spot).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) : "—";
   for (const dur of ["5m", "15m"]) {
     const m = live.find(x => x.duration === dur && x.tte > 0);
     const el = document.querySelector(dur === "5m" ? "#m5 strong" : "#m15 strong");
