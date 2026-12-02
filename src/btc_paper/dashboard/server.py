@@ -391,6 +391,7 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
             title = row["title"] or ""
         trades.append({
             "strategy": row["strategy"],
+            "condition_id": row["condition_id"],
             "label": labels.get(row["strategy"], row["strategy"]),
             "duration": row["duration"] or "",
             "title": title,
@@ -495,6 +496,11 @@ def create_app(db: Database | None = None) -> FastAPI:
     @app.get("/api/desk")
     def desk(run: str = "live") -> JSONResponse:
         return JSONResponse(build_payload(database, run))
+
+    @app.get("/api/live")
+    def live_marks(run: str = "live") -> JSONResponse:
+        """Open-trade marks only, so the dashboard can refresh them every second."""
+        return JSONResponse({"trades": _open_trades(database, run)})
 
     @app.get("/api/leaderboard")
     def leaderboard(run: str = "live") -> JSONResponse:

@@ -258,7 +258,8 @@ function dashTrade(trade) {
   const entry = Number(trade.entry);
   const shares = Number(trade.size);
   const market = `${(trade.duration || "").toUpperCase()} ${trade.title || ""}`.trim();
-  return `<a class="dash" href="/s/${trade.strategy}">
+  const key = trade.strategy + "|" + (trade.condition_id || "") + "|" + trade.outcome;
+  return `<a class="dash" data-key="${key}" href="/s/${trade.strategy}">
     <div><div class="k">MODEL</div><div class="name">${trade.label}</div></div>
     <div><div class="k">LIVE P&amp;L</div><div class="pnl ${pnlClass}">${Number.isFinite(live) ? money(live) : "no bid"}</div></div>
     <div><div class="k">ENTRY</div><div class="entry">${Number.isFinite(entry) ? entry.toFixed(2) : "—"} <span class="k">${Number.isFinite(shares) ? shares.toFixed(0) + " sh" : ""}</span></div></div>
@@ -295,7 +296,7 @@ async function dashboard() {
   document.getElementById("app").innerHTML = `
     <div class="panel page"><h2>ACCOUNT P&amp;L</h2>${equityChart(board.equity)}</div>
     <div class="panel page"><h2>LIVE TRADES</h2></div>
-    <div class="rows">${open.length ? open.map(dashTrade).join("") : `<div class="panel">No model is in a trade.</div>`}</div>
+    <div class="rows" id="live-trades">${open.length ? open.map(dashTrade).join("") : `<div class="panel">No model is in a trade.</div>`}</div>
     <div class="panel page"><h2>NOT IN A TRADE</h2></div>
     <div class="rows">${resting.map(restingRow).join("") || `<div class="panel">Every model is in a trade.</div>`}</div>`;
   if (y) window.scrollTo(0, y);
@@ -392,6 +393,47 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 5000);
+
+let marking = false;
+function tradeKey(trade) {
+  return trade.strategy + "|" + (trade.condition_id || "") + "|" + trade.outcome;
+}
+async function tickLivePnl() {
+  if (marking || inflight) return;
+  if (path !== "/" && path !== "/dashboard") return;
+  const box = document.getElementById("live-trades");
+  if (!box) return;
+  marking = true;
+  try {
+    const data = await get("/api/live");
+    if (!data || !box.isConnected) return;
+    const byPnl = (value) => Number.isFinite(Number(value)) ? Number(value) : Number.NEGATIVE_INFINITY;
+    const trades = (data.trades || []).slice().sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
+    const rows = [...box.querySelectorAll("a.dash")];
+    const have = rows.map(row => row.dataset.key).sort().join(",");
+    const need = trades.map(tradeKey).sort().join(",");
+    if (have !== need) {
+      marking = false;
+      refresh();
+      return;
+    }
+    const byKey = new Map(rows.map(row => [row.dataset.key, row]));
+    for (const trade of trades) {
+      const row = byKey.get(tradeKey(trade));
+      const live = Number(trade.live_pnl);
+      const pnl = row.querySelector(".pnl");
+      pnl.textContent = Number.isFinite(live) ? money(live) : "no bid";
+      pnl.className = "pnl" + (!Number.isFinite(live) ? "" : live < 0 ? " neg" : live > 0 ? " pos" : "");
+      box.appendChild(row);
+    }
+  } catch (err) {
+    const pulse = document.querySelector("#pulse strong");
+    if (pulse) { pulse.textContent = "STALE"; pulse.className = "neg"; }
+  } finally {
+    marking = false;
+  }
+}
+setInterval(tickLivePnl, 1000);
 </script>
 </body>
 </html>
