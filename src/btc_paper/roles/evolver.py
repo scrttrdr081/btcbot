@@ -125,19 +125,24 @@ def evolve_once(db: Database) -> list[str]:
 
 
 def main() -> None:
+    from btc_paper.cadence import EVOLVE_S, budget_open, consume_budget, mark_settlements, settlements_changed
     from btc_paper.clock import configure_logging
     configure_logging()
     settings = Settings.from_env()
     db = Database(settings.db_path)
     log.info("evolver writing to %s", settings.db_path)
     while True:
+        now_ms = int(time.time() * 1000)
         try:
-            for line in evolve_once(db):
-                db.add_research(int(time.time() * 1000), "evolve", "Evolver", line)
-                log.info("%s", line)
+            if budget_open(db, "evolve", now_ms) and settlements_changed(db, "evolver"):
+                for line in evolve_once(db):
+                    db.add_research(now_ms, "evolve", "Evolver", line)
+                    log.info("%s", line)
+                consume_budget(db, "evolve", now_ms)
+                mark_settlements(db, "evolver", now_ms)
         except Exception:
             log.exception("evolve pass failed")
-        time.sleep(60)
+        time.sleep(EVOLVE_S)
 
 
 if __name__ == "__main__":

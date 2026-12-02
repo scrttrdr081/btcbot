@@ -330,13 +330,18 @@ def main() -> None:
     db = Database(settings.db_path)
     log.info("wallet tracker writing to %s", settings.db_path)
     while True:
+        now_ms = int(time.time() * 1000)
         try:
-            for line in scan_once(db):
-                db.add_research(int(time.time() * 1000), "wallet", "Wallet scout", line)
-                log.info("%s", line)
+            from btc_paper.cadence import budget_open, consume_budget
+
+            if budget_open(db, "wallet", now_ms):
+                for line in scan_once(db):
+                    db.add_research(now_ms, "wallet", "Wallet scout", line)
+                    log.info("%s", line)
+                consume_budget(db, "wallet", now_ms)
         except Exception:
             log.exception("wallet scan failed")
-        time.sleep(120)
+        time.sleep(900)
 
 
 if __name__ == "__main__":

@@ -72,14 +72,20 @@ def main() -> None:
     db = Database(settings.db_path)
     log.info("reviewer writing to %s", settings.db_path)
     while True:
+        now_ms = int(time.time() * 1000)
         try:
-            card = scorecard(db)
-            db.add_scorecard(int(time.time() * 1000), card)
-            for row in card["rows"]:
-                log.info("%s %s n=%s %s", row["strategy"], row["verdict"], row["trades"], row["suggestion"])
+            from btc_paper.cadence import budget_open, consume_budget, mark_settlements, settlements_changed
+
+            if budget_open(db, "review", now_ms) and settlements_changed(db, "review"):
+                card = scorecard(db)
+                db.add_scorecard(now_ms, card)
+                consume_budget(db, "review", now_ms)
+                mark_settlements(db, "review", now_ms)
+                for row in card["rows"]:
+                    log.info("%s %s n=%s %s", row["strategy"], row["verdict"], row["trades"], row["suggestion"])
         except Exception:
             log.exception("scorecard failed")
-        time.sleep(120)
+        time.sleep(600)
 
 
 if __name__ == "__main__":

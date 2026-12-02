@@ -82,12 +82,17 @@ def main() -> None:
     while True:
         now = int(time.time() * 1000)
         try:
-            for body in scan(db, now - 60 * 60 * 1000):
-                db.add_research(now, "scan", "Hourly book scan", body)
-                log.info("%s", body)
+            from btc_paper.cadence import budget_open, consume_budget, mark_settlements, settlements_changed
+
+            if budget_open(db, "research", now) and settlements_changed(db, "research"):
+                for body in scan(db, now - 60 * 60 * 1000):
+                    db.add_research(now, "scan", "Hourly book scan", body)
+                    log.info("%s", body)
+                consume_budget(db, "research", now)
+                mark_settlements(db, "research", now)
         except Exception:
             log.exception("research scan failed")
-        time.sleep(120)
+        time.sleep(600)
 
 
 if __name__ == "__main__":

@@ -83,20 +83,25 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
     last_prune = 0.0
     last_reload = 0.0
     last_learn = 0.0
+    eval_clock: dict = {}
     while not collector._stop.is_set():
         started = time.time()
         now_ms = int(started * 1000)
-        if started - last_learn > 60:
-            try:
-                from btc_paper.fair_opt import refresh_profile
-                note = refresh_profile(db, settings.data_dir)
-                if note:
-                    db.add_research(now_ms, "fair_opt", "Fair value optimized", note)
-                    log.info("fair value optimized %s", note)
-            except Exception:
-                log.exception("fair value optimized profile failed")
+        if started - last_learn >= 180:
+            from btc_paper.cadence import budget_open, consume_budget
+
+            if budget_open(db, "fair_opt", now_ms):
+                try:
+                    from btc_paper.fair_opt import refresh_profile
+                    note = refresh_profile(db, settings.data_dir)
+                    consume_budget(db, "fair_opt", now_ms)
+                    if note:
+                        db.add_research(now_ms, "fair_opt", "Fair value optimized", note)
+                        log.info("fair value optimized %s", note)
+                except Exception:
+                    log.exception("fair value optimized profile failed")
             last_learn = started
-        if started - last_reload > 10:
+        if started - last_reload >= 180:
             # The evolver turns a candidate on by writing status=paper.
             # Pick that up without a restart, and drop anything it retired.
             from btc_paper.iterations import attach_iterations
@@ -107,7 +112,7 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
             session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
             last_reload = started
         try:
-            _tick(settings, db, collector, strategies, session, now_ms)
+            _tick(settings, db, collector, strategies, session, now_ms, eval_clock)
             db.set_health("paper", "ok", "live routing off", now_ms)
         except Exception as exc:
             log.exception("paper tick failed")
@@ -124,7 +129,11 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
         await asyncio.sleep(max(0.05, settings.snapshot_interval_ms / 1000 - elapsed))
 
 
-def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
+def _touch(market) -> tuple:
+    return (market.up.bid, market.up.ask, market.down.bid, market.down.ask)
+
+
+def _tick(settings, db, collector, strategies, session, now_ms: int, eval_clock: dict) -> None:
     from btc_paper.clock import mst_day
 
     today = mst_day()
@@ -161,6 +170,13 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
             continue
         _record_snapshot(db, collector, market, now_ms)
         if market.closed or not (market.start_ts <= now_s < market.end_ts):
+            continue
+        from btc_paper.cadence import should_evaluate
+
+        held = any(row["condition_id"] == market.condition_id for row in rows)
+        if not should_evaluate(
+            eval_clock, market.condition_id, _touch(market), collector.spot.price, held, now_ms,
+        ):
             continue
         sibling = _sibling(collector, market, now_s)
         for strategy in strategies:

@@ -202,6 +202,13 @@ CREATE TABLE IF NOT EXISTS trade_journal (
   liq_bucket TEXT
 );
 
+CREATE TABLE IF NOT EXISTS usage_budget (
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  calls INTEGER NOT NULL,
+  PRIMARY KEY (day, kind)
+);
+
 CREATE TABLE IF NOT EXISTS strategy_conditions (
   strategy TEXT NOT NULL,
   kind TEXT NOT NULL,
