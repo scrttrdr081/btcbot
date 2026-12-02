@@ -11,7 +11,7 @@ import json
 import math
 import os
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from pathlib import Path
 
 from btc_paper.fees import taker_fee
@@ -505,3 +505,187 @@ class MakerQuote:
                 style="maker",
             ))
         return intents[:1]
+
+
+# Last third of the window: 100s of a 5-minute market, 300s of a 15-minute market.
+MOONSHOT_LAST_THIRD = {"5m": 100.0, "15m": 300.0}
+MOONSHOT_MIN_P = Decimal("0.04")
+MOONSHOT_MAX_ASK = Decimal("0.25")
+MOONSHOT_STAKE = {
+    "A": Decimal("10"),
+    "B": Decimal("8"),
+    "C": Decimal("6.50"),
+    "D": Decimal("5"),
+}
+
+
+def moonshot_letter(model: Decimal, ask: Decimal) -> str:
+    """Better letters are a larger chance of reversing for more than the price."""
+    edge = model - ask
+    if model >= Decimal("0.15") and edge >= Decimal("0.05"):
+        return "A"
+    if model >= Decimal("0.10") and edge >= Decimal("0"):
+        return "B"
+    if model >= Decimal("0.06"):
+        return "C"
+    return "D"
+
+
+def moonshot_shares(letter: str, ask: Decimal, max_stake: Decimal, ask_size: Decimal) -> Decimal:
+    if ask <= 0:
+        return Decimal("0")
+    stake = MOONSHOT_STAKE[letter]
+    if max_stake > 0:
+        stake = min(stake, max_stake)
+    shares = (stake / ask).to_integral_value(rounding=ROUND_DOWN)
+    return max(Decimal("0"), min(shares, ask_size))
+
+
+def _quote_from_all_in(cost_per_share: Decimal, rate: Decimal) -> Decimal:
+    """Undo a one-price taker fee so the double is measured on the quote."""
+    if cost_per_share <= 0 or rate <= 0:
+        return cost_per_share
+    disc = (Decimal(1) + rate) ** 2 - 4 * rate * cost_per_share
+    if disc <= 0:
+        return cost_per_share
+    return ((Decimal(1) + rate) - disc.sqrt()) / (2 * rate)
+
+
+def _breakeven_bid(cost_per_share: Decimal, rate: Decimal) -> Decimal:
+    """Bid where a sale pays the all-in cost, exit fee included."""
+    if cost_per_share <= 0:
+        return cost_per_share
+    if rate <= 0:
+        return cost_per_share
+    disc = (Decimal(1) - rate) ** 2 + 4 * rate * cost_per_share
+    return (-(Decimal(1) - rate) + disc.sqrt()) / (2 * rate)
+
+
+def _tick_up(price: Decimal, tick: Decimal) -> Decimal:
+    if tick <= 0:
+        return price
+    return (price / tick).to_integral_value(rounding=ROUND_UP) * tick
+
+
+class Moonshot:
+    """Buy a cheap side in the last third, then protect it after it doubles.
+
+    Thesis: a contract priced under 25 cents in the last third of a 5-minute
+    or 15-minute window sometimes finishes in the money more often than that
+    price. It is only bought when the model still gives that side at least a
+    4 percent chance, so a move that can no longer reverse is skipped. Nothing
+    under 4 cents is bought. The grade sets the dollars: A is $10, B is $8,
+    C is $6.50, D is $5. Once the bid is double the entry quote, a stop sits
+    at the sale price that gets the cost and both taker fees back. It is not
+    sold at the double. It is sold only if the bid comes back to that stop.
+    """
+
+    name = "moonshot"
+    label = "Moonshot"
+    version = "1"
+    status = "paper"
+    repeatable = True
+    blurb = (
+        "Last third of a 5-minute or 15-minute market. Buy 4¢ to just under 25¢ "
+        "only when the model still gives that side at least a 4% chance. "
+        "A grade risks $10, B $8, C $6.50, D $5. After the price doubles, "
+        "stop at breakeven plus fees."
+    )
+    thesis = blurb
+
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self._path = (data_dir or Path(os.environ.get("DATA_DIR", "data"))) / "moonshot_armed.json"
+        self._armed: set[str] = set()
+        if self._path.exists():
+            try:
+                loaded = json.loads(self._path.read_text())
+                self._armed = {str(item) for item in loaded}
+            except (OSError, json.JSONDecodeError, TypeError):
+                self._armed = set()
+
+    def _arm(self, condition_id: str) -> None:
+        if condition_id in self._armed:
+            return
+        self._armed.add(condition_id)
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(sorted(self._armed)))
+        except OSError:
+            return
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        held_outcome = next((side for side in ("Up", "Down") if view.held(side).size > 0), None)
+        if held_outcome:
+            return self._protect(view, held_outcome)
+        if view.opened:
+            return []
+        latest = MOONSHOT_LAST_THIRD.get(view.duration)
+        if latest is None or view.tte_seconds <= 0 or view.tte_seconds > latest:
+            return []
+        prob_up = _prob(view)
+        if prob_up is None:
+            return []
+        best: Intent | None = None
+        best_edge = None
+        for outcome, prob in (("Up", prob_up), ("Down", 1 - prob_up)):
+            book = view.up if outcome == "Up" else view.down
+            ask = book.ask
+            if ask is None or ask < MOONSHOT_MIN_P or ask >= MOONSHOT_MAX_ASK:
+                continue
+            if book.ask_size < view.min_size:
+                continue
+            model = Decimal(f"{prob:.6f}")
+            if model < MOONSHOT_MIN_P:
+                continue
+            letter = moonshot_letter(model, ask)
+            shares = moonshot_shares(letter, ask, Decimal("25"), book.ask_size)
+            if shares < view.min_size:
+                continue
+            edge = model - ask
+            intent = Intent(
+                outcome=outcome,
+                size=shares,
+                max_price=ask,
+                edge=edge,
+                model_prob=float(model),
+                reason=(
+                    f"moonshot {outcome} p={model:.3f} ask={ask} grade {letter} "
+                    f"${MOONSHOT_STAKE[letter]} tte={view.tte_seconds:.0f}s"
+                ),
+            )
+            if best is None or edge > best_edge:
+                best = intent
+                best_edge = edge
+        return [] if best is None else [best]
+
+    def _protect(self, view: MarketView, outcome: str) -> list[Intent]:
+        held = view.held(outcome)
+        book = view.up if outcome == "Up" else view.down
+        bid = book.bid
+        if bid is None or held.avg is None or held.size <= 0:
+            return []
+        if view.fee_exponent == 1:
+            entry = _quote_from_all_in(held.avg, view.fee_rate)
+            stop = _tick_up(_breakeven_bid(held.avg, view.fee_rate), view.tick)
+        else:
+            entry = held.avg
+            stop = _tick_up(held.avg, view.tick)
+        if bid >= entry * 2:
+            self._arm(view.condition_id)
+        if view.condition_id not in self._armed or bid > stop:
+            return []
+        size = min(held.size, book.bid_size)
+        if size < view.min_size:
+            return []
+        return [Intent(
+            outcome=outcome,
+            size=size,
+            max_price=bid,
+            edge=bid - held.avg,
+            model_prob=None,
+            reason=(
+                f"moonshot stop {outcome} bid {bid} <= {stop} "
+                f"after a double of {entry:.4f}"
+            ),
+            action="sell",
+        )]

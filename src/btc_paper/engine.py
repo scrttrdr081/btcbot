@@ -23,6 +23,7 @@ def make_view(
     sibling_duration: str | None = None,
     sibling_up_mid: Decimal | None = None,
     sibling_tte: float | None = None,
+    opened: bool = False,
 ) -> MarketView:
     now_s = now_ms / 1000
     return MarketView(
@@ -47,6 +48,7 @@ def make_view(
         sibling_duration=sibling_duration,
         sibling_up_mid=sibling_up_mid,
         sibling_tte=sibling_tte,
+        opened=opened,
     )
 
 

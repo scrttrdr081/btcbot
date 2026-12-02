@@ -142,6 +142,16 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
         if settled:
             log.info("settled %s %s as %s", row["duration"], row["slug"], row["winner"])
     now_s = now_ms / 1000
+    opened = {
+        (row["strategy"], row["condition_id"])
+        for row in db.conn.execute(
+            """
+            SELECT strategy, condition_id FROM orders
+            WHERE run_id='live' AND COALESCE(action, 'buy')='buy'
+              AND status IN ('pending', 'filled', 'partial')
+            """
+        )
+    }
     for market in list(collector.markets.values()):
         if not (market.start_ts - 5 <= now_s <= market.end_ts + 15):
             continue
@@ -163,6 +173,7 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
                 sibling_duration=sibling[0],
                 sibling_up_mid=sibling[1],
                 sibling_tte=sibling[2],
+                opened=(strategy.name, market.condition_id) in opened,
             )
             intents = strategy.decide(view)
             if intents:

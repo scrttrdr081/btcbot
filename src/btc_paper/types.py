@@ -63,6 +63,7 @@ class MarketView:
     sibling_duration: str | None = None
     sibling_up_mid: Decimal | None = None
     sibling_tte: float | None = None
+    opened: bool = False
 
     def held(self, outcome: str) -> Holding:
         return self.holdings.get(outcome, Holding(Decimal("0"), Decimal("0")))

@@ -160,8 +160,16 @@ class SetupGrader:
     def grade_buy(self, view: MarketView, strategy: str, intent: Intent) -> SetupGrade:
         ask = _ask(view, intent)
         win_rate, sample, pnl = _similar(self.history, strategy, view.duration, intent.outcome, ask)
-        letter = apply_history(structural_grade(view, intent), win_rate, sample, pnl)
-        shares = size_for_grade(intent.size, letter, win_rate, sample, intent.max_price, self.max_stake)
+        if strategy == "moonshot":
+            from btc_paper.strategies_phase2 import moonshot_letter, moonshot_shares
+
+            model = Decimal(str(intent.model_prob if intent.model_prob is not None else "0"))
+            letter = apply_history(moonshot_letter(model, ask), win_rate, sample, pnl)
+            book = view.up if intent.outcome == "Up" else view.down
+            shares = moonshot_shares(letter, ask, self.max_stake, book.ask_size)
+        else:
+            letter = apply_history(structural_grade(view, intent), win_rate, sample, pnl)
+            shares = size_for_grade(intent.size, letter, win_rate, sample, intent.max_price, self.max_stake)
         allowed, review = review_setup(letter, shares, view.min_size, sample, pnl)
         win_text = "no settled sample" if win_rate is None else f"win {win_rate:.0%} on {sample}"
         reason = (

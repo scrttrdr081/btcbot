@@ -100,7 +100,20 @@ def replay(db: Database, run_id: str, names: set[str] | None, latency_ms: int, s
                             Decimal(pos["size"]),
                             Decimal(pos["notional"]) + Decimal(pos["fees"]),
                         )
-                view = make_view(market, spot, twap, sigma, snap.get("spot_source") or "", holdings, ts_ms)
+                opened = db.conn.execute(
+                    """
+                    SELECT 1 FROM orders
+                    WHERE run_id=? AND strategy=? AND condition_id=?
+                      AND COALESCE(action, 'buy')='buy'
+                      AND status IN ('pending', 'filled', 'partial')
+                    LIMIT 1
+                    """,
+                    (run_id, strategy.name, market.condition_id),
+                ).fetchone() is not None
+                view = make_view(
+                    market, spot, twap, sigma, snap.get("spot_source") or "", holdings, ts_ms,
+                    opened=opened,
+                )
                 intents = strategy.decide(view)
                 if intents:
                     session.submit(view, strategy.name, strategy.repeatable, intents, ts_ms)
