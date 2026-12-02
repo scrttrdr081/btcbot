@@ -280,9 +280,11 @@ async function dashboard() {
     totalEl.textContent = money(bookTotal);
     totalEl.className = bookTotal < 0 ? "neg" : bookTotal > 0 ? "pos" : "";
   }
-  const open = board.trades || [];
+  const byPnl = (value) => Number.isFinite(Number(value)) ? Number(value) : Number.NEGATIVE_INFINITY;
+  const open = (board.trades || []).slice().sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
   const inTrade = new Set(open.map(trade => trade.strategy));
-  const resting = (board.rows || []).filter(row => !inTrade.has(row.strategy));
+  const resting = (board.rows || []).filter(row => !inTrade.has(row.strategy))
+    .sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
   const y = window.scrollY;
   document.getElementById("app").innerHTML = `
     <div class="panel page"><h2>ACCOUNT P&amp;L</h2>${equityChart(board.equity)}</div>
