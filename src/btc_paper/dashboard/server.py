@@ -220,17 +220,38 @@ def build_payload(db: Database, run_id: str) -> dict:
     }
 
 
-def _leg_mark(row: dict, snap: dict | None) -> Decimal | None:
+def _market_bid(row: dict, snap: dict | None) -> Decimal | None:
+    """Where the held side sits: the best bid, which is the price a sale would hit."""
     if not snap:
         return None
     bid = snap.get("up_bid") if row.get("outcome") == "Up" else snap.get("down_bid")
     if bid in (None, ""):
         other = snap.get("down_bid") if row.get("outcome") == "Up" else snap.get("up_bid")
-        # A one-sided book at 95 cents or more means this side has no bid. Mark it at zero.
+        # A one-sided book at 95 cents or more means this side has no bid. It sits at zero.
         if other in (None, "") or Decimal(other) < Decimal("0.95"):
             return None
-        bid = "0"
-    return Decimal(row["size"]) * Decimal(bid) - Decimal(row["notional"]) - Decimal(row["fees"])
+        return Decimal("0")
+    return Decimal(bid)
+
+
+def live_pnl_from_entry(size: Decimal, entry: Decimal, market: Decimal, fees: Decimal = Decimal("0")) -> Decimal:
+    """(where the market sits − entry) × size, minus fees already paid."""
+    return (size * (market - entry) - fees).quantize(Decimal("0.00001"))
+
+
+def _leg_mark(row: dict, snap: dict | None) -> Decimal | None:
+    market = _market_bid(row, snap)
+    if market is None:
+        return None
+    size = Decimal(row["size"])
+    if row.get("avg_price") not in (None, ""):
+        entry = Decimal(row["avg_price"])
+    elif size > 0:
+        entry = Decimal(row["notional"]) / size
+    else:
+        return None
+    fees = Decimal(row["fees"] or "0")
+    return live_pnl_from_entry(size, entry, market, fees)
 
 
 def _live_pnl(settled: Decimal, held: list[dict], books: dict[str, dict]) -> tuple[Decimal, list[tuple[dict, Decimal | None]], bool]:

@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from btc_paper.clock import window_mst
+from btc_paper.dashboard.server import live_pnl_from_entry
 from btc_paper.collector import winner_from_resolution
 
 
@@ -12,6 +13,12 @@ def test_et_midnight_window_is_two_hours_earlier_in_mst():
     start = int(datetime(2026, 12, 2, 0, 30, tzinfo=ZoneInfo("America/New_York")).timestamp())
     end = int(datetime(2026, 12, 2, 0, 45, tzinfo=ZoneInfo("America/New_York")).timestamp())
     assert window_mst(start, end) == "December 1, 10:30PM-10:45PM MST"
+
+
+def test_live_pnl_is_entry_size_and_current_price():
+    # 10 shares entered at 40 cents, market now 55 cents, 10 cents of fees.
+    assert live_pnl_from_entry(Decimal("10"), Decimal("0.40"), Decimal("0.55"), Decimal("0.10")) == Decimal("1.40000")
+    assert live_pnl_from_entry(Decimal("10"), Decimal("0.40"), Decimal("0.25"), Decimal("0")) == Decimal("-1.50000")
 
 
 def test_resolved_prices_of_zero_and_one_name_the_winner():
