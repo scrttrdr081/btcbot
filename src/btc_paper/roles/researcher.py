@@ -67,6 +67,8 @@ def scan(db: Database, since_ms: int) -> list[str]:
         findings.append("No new signals in the scanned snapshots.")
     resolved = db.conn.execute("SELECT COUNT(*) AS n FROM markets WHERE winner IS NOT NULL").fetchone()["n"]
     findings.append(f"{resolved} markets in the database have a recorded winner.")
+    from btc_paper.research_setups import propose_from_journal
+    findings.extend(propose_from_journal(db, int(__import__("time").time() * 1000)))
     return findings
 
 

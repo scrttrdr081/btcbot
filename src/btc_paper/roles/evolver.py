@@ -119,6 +119,8 @@ def evolve_once(db: Database) -> list[str]:
     for _strategy, report in replays:
         notes.append(report["verdict"])
     notes.extend(promote(db, replays, now_ms))
+    from btc_paper.research_setups import try_proposals
+    notes.extend(try_proposals(db, now_ms))
     return notes
 
 

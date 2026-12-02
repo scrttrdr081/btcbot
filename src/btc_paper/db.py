@@ -198,6 +198,19 @@ CREATE TABLE IF NOT EXISTS trade_journal (
   pnl TEXT
 );
 
+CREATE TABLE IF NOT EXISTS research_proposals (
+  name TEXT PRIMARY KEY,
+  duration TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  ask_lo TEXT NOT NULL,
+  ask_hi TEXT NOT NULL,
+  sample INTEGER NOT NULL,
+  pnl TEXT NOT NULL,
+  status TEXT NOT NULL,
+  note TEXT,
+  created_ms INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS strategy_iterations (
   name TEXT PRIMARY KEY,
   parent TEXT NOT NULL,
