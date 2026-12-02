@@ -82,6 +82,7 @@ class PaperSession:
     latched: set[tuple[str, str]] = field(default_factory=set)
     daily_pnl: Decimal = Decimal("0")
     losing_days: int = 0
+    grader: object | None = None
 
     def fill_due(self, now_ms: int, books: dict[str, dict[str, SideBook]]) -> int:
         ready = [item for item in self.pending if item.ready_ms <= now_ms]
@@ -195,6 +196,14 @@ class PaperSession:
         ):
             return
         version = getattr(self, "_versions", {}).get(strategy_name, "")
+        if self.grader is not None:
+            intents, reports = self.grader.prepare(view, strategy_name, intents, now_ms)
+            for report in reports:
+                self._record_grade(view, strategy_name, version, report, now_ms)
+            if not intents:
+                if not repeatable:
+                    self.latched.add(key)
+                return
         for intent in intents:
             if intent.style == "maker":
                 self._rest_maker(view, strategy_name, intent, now_ms, version)
@@ -233,6 +242,36 @@ class PaperSession:
             if not repeatable:
                 self.latched.add(key)
                 break
+
+    def _record_grade(self, view, strategy_name, version, report, now_ms: int) -> None:
+        self.db.record_setup({
+            "ts_ms": now_ms,
+            "run_id": self.run_id,
+            "strategy": strategy_name,
+            "condition_id": view.condition_id,
+            "outcome": report.outcome,
+            "grade": report.letter,
+            "win_rate": report.win_rate,
+            "sample": report.sample,
+            "base_size": report.base_size,
+            "sized_size": report.sized_size,
+            "allowed": report.allowed,
+            "reason": report.reason,
+        })
+        if report.allowed:
+            return
+        self.db.record_approval({
+            "ts_ms": now_ms,
+            "run_id": self.run_id,
+            "strategy": strategy_name,
+            "version": version,
+            "condition_id": view.condition_id,
+            "outcome": report.outcome,
+            "action": "buy",
+            "approved": False,
+            "limit_reason": report.reason,
+            "signal_reason": report.reason,
+        })
 
     def _rest_maker(self, view, strategy_name, intent, now_ms, version) -> None:
         same = [

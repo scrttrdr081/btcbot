@@ -18,6 +18,7 @@ from btc_paper.metrics import combine_positions, daily_pnl, losing_day_streak
 from btc_paper.registry import active_strategies, sync_registry
 from btc_paper.risk import RiskConfig
 from btc_paper.roles.approver import Approver
+from btc_paper.roles.setup_grader import SetupGrader
 from btc_paper.strategies import build_strategies
 from btc_paper.types import Holding
 
@@ -68,7 +69,10 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
         kill_switch=settings.kill_switch,
         pause_after_losing_days=settings.pause_after_losing_days,
     ))
-    session = PaperSession(db, "live", settings.paper_latency_ms, approver)
+    session = PaperSession(
+        db, "live", settings.paper_latency_ms, approver,
+        grader=SetupGrader(db, settings.max_stake_usdc),
+    )
     session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
     last_prune = 0.0
     last_reload = 0.0

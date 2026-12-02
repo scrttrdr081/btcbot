@@ -161,6 +161,22 @@ CREATE TABLE IF NOT EXISTS scorecards (
   body_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS setup_grades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  run_id TEXT,
+  strategy TEXT NOT NULL,
+  condition_id TEXT,
+  outcome TEXT,
+  grade TEXT NOT NULL,
+  win_rate TEXT,
+  sample INTEGER,
+  base_size TEXT,
+  sized_size TEXT,
+  allowed INTEGER NOT NULL,
+  reason TEXT
+);
+
 CREATE TABLE IF NOT EXISTS wallet_reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts_ms INTEGER NOT NULL,
@@ -559,6 +575,24 @@ class Database:
             )
         self.conn.commit()
         return realized
+
+    def record_setup(self, row: dict) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO setup_grades (
+              ts_ms, run_id, strategy, condition_id, outcome, grade, win_rate,
+              sample, base_size, sized_size, allowed, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["ts_ms"], row.get("run_id"), row["strategy"], row.get("condition_id"),
+                row.get("outcome"), row["grade"],
+                None if row.get("win_rate") is None else f"{row['win_rate']:.4f}",
+                row.get("sample"), _f(row.get("base_size")), _f(row.get("sized_size")),
+                1 if row["allowed"] else 0, row.get("reason"),
+            ),
+        )
+        self.conn.commit()
 
     def record_approval(self, row: dict) -> None:
         self.conn.execute(
