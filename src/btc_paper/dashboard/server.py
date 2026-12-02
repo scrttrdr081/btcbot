@@ -370,6 +370,29 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
     return trades
 
 
+def _equity(database: Database, run_id: str) -> list[dict]:
+    """Account P&L after each settled market, ending at the live mark."""
+    positions = database.positions(run_id)
+    results = combine_positions(positions)
+    points: list[dict] = []
+    total = Decimal("0")
+    if results:
+        points.append({"t": results[0].settled_ms, "pnl": 0.0})
+    for item in results:
+        total += item.pnl
+        points.append({"t": item.settled_ms, "pnl": float(total)})
+    books = {row["condition_id"]: row for row in database.latest_snapshots()}
+    live = Decimal("0")
+    for row in database.open_positions(run_id):
+        mark = _leg_mark(row, books.get(row["condition_id"]))
+        if mark is None:
+            continue
+        live += mark + Decimal(row.get("realized_pnl") or "0")
+    now_ms = int(time.time() * 1000)
+    points.append({"t": now_ms, "pnl": float(total + live)})
+    return points
+
+
 def create_app(db: Database | None = None) -> FastAPI:
     settings = Settings.from_env()
     database = db or Database(settings.db_path)
@@ -423,6 +446,7 @@ def create_app(db: Database | None = None) -> FastAPI:
         return HTMLResponse(_login_page("Wrong password."), status_code=401)
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/dashboard", response_class=HTMLResponse)
     @app.get("/strategies", response_class=HTMLResponse)
     @app.get("/s/{name}", response_class=HTMLResponse)
     @app.get("/approvals", response_class=HTMLResponse)
@@ -443,6 +467,7 @@ def create_app(db: Database | None = None) -> FastAPI:
         return JSONResponse({
             "rows": _leaderboard(database, run),
             "trades": _open_trades(database, run),
+            "equity": _equity(database, run),
             "live_trading": False,
         })
 
