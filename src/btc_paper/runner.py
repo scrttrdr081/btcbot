@@ -127,10 +127,12 @@ def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
     rows = db.open_positions("live")
     for market in list(collector.markets.values()):
         db.upsert_market(_market_row(market, now_ms))
-        if market.winner:
-            settled = db.settle(market.condition_id, market.winner, now_ms, "live")
-            if settled:
-                log.info("settled %s %s as %s", market.duration, market.slug, market.winner)
+    for row in db.conn.execute(
+        "SELECT condition_id, winner, slug, duration FROM markets WHERE winner IS NOT NULL AND winner != ''"
+    ):
+        settled = db.settle(row["condition_id"], row["winner"], now_ms, "live")
+        if settled:
+            log.info("settled %s %s as %s", row["duration"], row["slug"], row["winner"])
         now_s = now_ms / 1000
         if not (market.start_ts - 5 <= now_s <= market.end_ts + 15):
             continue
@@ -215,6 +217,7 @@ def main() -> None:
         log.info("live trading off")
     db = Database(settings.db_path)
     collector = Collector(settings)
+    collector.resolution_db = db
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 

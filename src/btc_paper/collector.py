@@ -40,6 +40,28 @@ def window_start(now: float, duration: str) -> int:
     return int(now // step) * step
 
 
+def winner_from_resolution(
+    outcomes: list,
+    prices: list,
+    closed: bool,
+    price_to_beat: Decimal | None,
+    final_price: Decimal | None,
+) -> str | None:
+    """Up wins a tie. Outcome prices of 0 and 1 count, as do the published open and close."""
+    if not closed:
+        return None
+    if "Up" in outcomes and "Down" in outcomes and len(prices) >= 2:
+        up_px = Decimal(str(prices[outcomes.index("Up")]))
+        down_px = Decimal(str(prices[outcomes.index("Down")]))
+        if up_px >= Decimal("0.99") and down_px <= Decimal("0.01"):
+            return "Up"
+        if down_px >= Decimal("0.99") and up_px <= Decimal("0.01"):
+            return "Down"
+    if final_price is not None and price_to_beat is not None:
+        return "Up" if final_price >= price_to_beat else "Down"
+    return None
+
+
 def slug_for(duration: str, start: int) -> str:
     return f"btc-updown-{duration}-{start}"
 
@@ -155,6 +177,7 @@ class Collector:
         while not self._stop.is_set():
             try:
                 await self.refresh_gamma()
+                await self.resolve_closed()
                 self.note("gamma", "ok", f"{len(self.markets)} markets tracked")
             except Exception as exc:
                 log.warning("gamma refresh failed: %s", exc)
@@ -180,6 +203,46 @@ class Collector:
             response.raise_for_status()
             self._ingest_event(response.json(), duration, start)
 
+    async def resolve_closed(self) -> None:
+        """Read winners for windows that already ended.
+
+        The live poll only keeps the previous window. A result that posts
+        after that window rolls off was left unresolved, so the position
+        stayed on the live-trades list hours later.
+        """
+        db = getattr(self, "resolution_db", None)
+        if db is None or self._client is None:
+            return
+        now = time.time()
+        rows = db.conn.execute(
+            """
+            SELECT slug, duration, start_ts
+            FROM markets
+            WHERE end_ts IS NOT NULL AND end_ts < ?
+              AND (winner IS NULL OR winner = '')
+              AND slug IS NOT NULL AND slug != ''
+              AND (
+                end_ts > ?
+                OR condition_id IN (
+                  SELECT condition_id FROM positions WHERE run_id='live' AND status='open'
+                )
+              )
+            ORDER BY end_ts DESC
+            LIMIT 8
+            """,
+            (now - 15, now - 1800),
+        ).fetchall()
+        for row in rows:
+            slug = row["slug"]
+            try:
+                response = await self._client.get(f"{self.settings.gamma_url}/events/slug/{slug}")
+            except httpx.HTTPError as exc:
+                log.info("resolve %s: %s", slug, exc)
+                continue
+            if response.status_code != 200:
+                continue
+            self._ingest_event(response.json(), row["duration"] or "5m", int(row["start_ts"] or 0))
+
     def _ingest_event(self, event: dict, duration: str, fallback_start: int) -> None:
         markets = event.get("markets") or []
         if not markets:
@@ -199,19 +262,10 @@ class Collector:
             config = _loads(config, {})
         meta = event.get("eventMetadata") or {}
         prices = _loads(raw.get("outcomePrices"), ["0", "0"])
-        winner = None
         closed = bool(raw.get("closed")) or raw.get("resolutionStatus") == "resolved"
-        if closed and len(prices) >= 2:
-            up_px = Decimal(str(prices[up_index]))
-            down_px = Decimal(str(prices[down_index]))
-            if up_px >= Decimal("0.99") and down_px <= Decimal("0.01"):
-                winner = "Up"
-            elif down_px >= Decimal("0.99") and up_px <= Decimal("0.01"):
-                winner = "Down"
         final_price = _dec(meta.get("finalPrice"))
         price_to_beat = _dec(meta.get("priceToBeat"))
-        if winner is None and final_price is not None and price_to_beat is not None and closed:
-            winner = "Up" if final_price >= price_to_beat else "Down"
+        winner = winner_from_resolution(outcomes, prices, closed, price_to_beat, final_price)
         start_ts = fallback_start
         end_ts = fallback_start + WINDOWS[duration]
         condition = raw.get("conditionId") or raw.get("condition_id")
