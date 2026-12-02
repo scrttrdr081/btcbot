@@ -5,7 +5,13 @@ from btc_paper.fills import maker_bid_traded_through, simulate_sell
 from btc_paper.metrics import mean_pnl_interval, wilson_interval
 from btc_paper.roles.approver import Approver
 from btc_paper.risk import RiskConfig
-from btc_paper.strategies_phase2 import FairValue, PairArb, ReversalParams, ReversalScalp
+from btc_paper.strategies_phase2 import (
+    FairValue,
+    FairValueLastCall,
+    PairArb,
+    ReversalParams,
+    ReversalScalp,
+)
 from btc_paper.types import Holding, MarketView, SideBook
 
 
@@ -76,6 +82,27 @@ def test_fair_value_skips_a_side_the_book_has_marked_dead():
     assert FairValue().decide(dead) == []
     live = FairValue().decide(view())
     assert [item.outcome for item in live] == ["Up"]
+
+
+def test_last_call_waits_for_the_late_window():
+    early_5m = view(duration="5m", tte_seconds=180)
+    assert FairValue().decide(early_5m)
+    assert FairValueLastCall().decide(early_5m) == []
+    late_5m = FairValueLastCall().decide(view(duration="5m", tte_seconds=90))
+    assert [item.outcome for item in late_5m] == ["Up"]
+    assert late_5m[0].reason.startswith("last call ")
+    assert FairValueLastCall().decide(view(duration="5m", tte_seconds=15)) == []
+
+    early_15m = view(duration="15m", tte_seconds=400)
+    assert FairValueLastCall().decide(early_15m) == []
+    late_15m = FairValueLastCall().decide(view(duration="15m", tte_seconds=240))
+    assert [item.outcome for item in late_15m] == ["Up"]
+    held = view(
+        duration="15m",
+        tte_seconds=200,
+        holdings={"Up": Holding(Decimal("10"), Decimal("8"))},
+    )
+    assert FairValueLastCall().decide(held) == []
 
 
 def test_pair_arb_requires_fees_under_a_dollar():

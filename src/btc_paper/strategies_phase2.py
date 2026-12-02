@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -276,6 +276,42 @@ class FairValue:
             if best is None or (intent.edge or 0) > (best.edge or 0):
                 best = intent
         return [] if best is None else [best]
+
+
+# Last 2 minutes of a 5-minute window, last 5 minutes of a 15-minute window.
+# Fair value still refuses the final 20 seconds.
+LAST_CALL_WINDOW = {"5m": 120.0, "15m": 300.0}
+
+
+class FairValueLastCall(FairValue):
+    """Fair value, entered only once the window is almost over.
+
+    Thesis: late momentum made money because a lead near the close has little
+    time to reverse before the ending TWAP is fixed. This uses that clock and
+    fair value's buy: the model must still beat the ask by 4 cents after the
+    taker fee, and a side the book has marked dead is still skipped. It holds
+    to resolution. It does not change the original fair value strategy.
+    """
+
+    name = "fair_value_last_call"
+    label = "Fair value last call"
+    version = "1"
+    status = "paper"
+    repeatable = False
+    blurb = (
+        "Fair value's 4-cent buy, only in the last 2 minutes of a 5-minute "
+        "market or the last 5 minutes of a 15-minute market. Holds to the close."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        latest = LAST_CALL_WINDOW.get(view.duration)
+        if latest is None or view.tte_seconds > latest:
+            return []
+        return [
+            replace(intent, reason="last call " + intent.reason.removeprefix("fair "))
+            for intent in super().decide(view)
+        ]
 
 
 class LateMomentum:

@@ -236,6 +236,7 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
     from btc_paper.strategies_phase2 import (
         CrossWindow,
         FairValue,
+        FairValueLastCall,
         LateMomentum,
         MakerQuote,
         PairArb,
@@ -249,6 +250,7 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
         ReversalScalp(ReversalParams.load(data_dir)),
         FairValue(stake),
         _fair_value_optimized(stake, data_dir),
+        FairValueLastCall(stake),
         LateMomentum(stake),
         CrossWindow(stake),
         PairArb(),
