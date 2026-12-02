@@ -13,6 +13,24 @@ def now_mst() -> datetime:
     return datetime.now(MST)
 
 
+def clock_mst(moment: datetime) -> str:
+    """12-hour clock without a leading zero, such as 10:30PM."""
+    text = moment.strftime("%I:%M%p")
+    return text[1:] if text.startswith("0") else text
+
+
+def window_mst(start_ts: int, end_ts: int) -> str:
+    """Market window in MST. The exchange titles are written in ET."""
+    start = datetime.fromtimestamp(int(start_ts), tz=MST)
+    end = datetime.fromtimestamp(int(end_ts), tz=MST)
+    if start.date() == end.date():
+        return f"{start.strftime('%B')} {start.day}, {clock_mst(start)}-{clock_mst(end)} MST"
+    return (
+        f"{start.strftime('%B')} {start.day}, {clock_mst(start)}-"
+        f"{end.strftime('%B')} {end.day}, {clock_mst(end)} MST"
+    )
+
+
 def mst_day(ms: int | None = None) -> str:
     """Calendar day in MST. Used for the daily P&L bucket."""
     moment = now_mst() if ms is None else datetime.fromtimestamp(ms / 1000, tz=MST)

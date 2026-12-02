@@ -7,7 +7,7 @@ import hmac
 import json
 import time
 import urllib.parse
-from btc_paper.clock import mst_day, now_mst
+from btc_paper.clock import mst_day, now_mst, window_mst
 from decimal import Decimal
 from pathlib import Path
 
@@ -350,16 +350,25 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
 
     labels = {strategy.name: strategy.label for strategy in build_strategies()}
     books = {row["condition_id"]: row for row in database.latest_snapshots()}
+    windows = {
+        row["condition_id"]: row
+        for row in database.conn.execute("SELECT condition_id, start_ts, end_ts FROM markets")
+    }
     trades = []
     for row in database.open_positions(run_id):
         mark = _leg_mark(row, books.get(row["condition_id"]))
         if mark is not None:
             mark += Decimal(row.get("realized_pnl") or "0")
+        window = windows.get(row["condition_id"])
+        if window and window["start_ts"] and window["end_ts"]:
+            title = window_mst(window["start_ts"], window["end_ts"])
+        else:
+            title = row["title"] or ""
         trades.append({
             "strategy": row["strategy"],
             "label": labels.get(row["strategy"], row["strategy"]),
             "duration": row["duration"] or "",
-            "title": row["title"] or "",
+            "title": title,
             "outcome": row["outcome"],
             "size": row["size"],
             "entry": row["avg_price"],
