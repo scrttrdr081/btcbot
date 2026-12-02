@@ -218,7 +218,7 @@ function strategyRow(r) {
         : (r.last_order ? r.last_order.reason : "Watching the live book. No setup yet.");
   const note = holds ? holds + extra : waiting;
   const line = r.blurb || r.thesis || "";
-  return `<a class="row" href="/s/${r.strategy}">
+  return `<a class="row" data-strategy="${r.strategy}" href="/s/${r.strategy}">
     <div><div class="name">${r.label}</div><div class="state ${stateClass}">${r.state.toUpperCase()}</div></div>
     <div class="thesis">${line}</div>
     <div><div class="k">SETTLED</div><div>${r.trades}</div><div class="k">${settledNote}</div></div>
@@ -398,15 +398,42 @@ let marking = false;
 function tradeKey(trade) {
   return trade.strategy + "|" + (trade.condition_id || "") + "|" + trade.outcome;
 }
+function paintPnl(el, value, unmarked) {
+  const live = Number(value);
+  el.textContent = (Number.isFinite(live) ? money(live) : "no bid") + (unmarked ? "*" : "");
+  el.className = "pnl" + (!Number.isFinite(live) || live === 0 ? "" : live < 0 ? " neg" : " pos");
+}
 async function tickLivePnl() {
   if (marking || inflight) return;
-  if (path !== "/" && path !== "/dashboard") return;
-  const box = document.getElementById("live-trades");
-  if (!box) return;
+  const onDash = path === "/" || path === "/dashboard";
+  const onModels = path === "/strategies";
+  if (!onDash && !onModels) return;
   marking = true;
   try {
     const data = await get("/api/live");
-    if (!data || !box.isConnected) return;
+    if (!data) return;
+    const account = document.querySelector("#livepnl strong");
+    if (account && data.account != null) {
+      const total = Number(data.account);
+      account.textContent = money(total);
+      account.className = total < 0 ? "neg" : total > 0 ? "pos" : "";
+    }
+    if (onModels) {
+      const shown = [...document.querySelectorAll("a.row .state.in")].map(el => el.closest("a.row").dataset.strategy).sort().join(",");
+      const need = (data.models || []).map(model => model.strategy).sort().join(",");
+      if (shown !== need) {
+        marking = false;
+        refresh();
+        return;
+      }
+      for (const model of data.models || []) {
+        const pnl = document.querySelector(`a.row[data-strategy="${model.strategy}"] .pnl`);
+        if (pnl) paintPnl(pnl, model.live_pnl, false);
+      }
+      return;
+    }
+    const box = document.getElementById("live-trades");
+    if (!box || !box.isConnected) return;
     const byPnl = (value) => Number.isFinite(Number(value)) ? Number(value) : Number.NEGATIVE_INFINITY;
     const trades = (data.trades || []).slice().sort((a, b) => byPnl(b.live_pnl) - byPnl(a.live_pnl));
     const rows = [...box.querySelectorAll("a.dash")];
@@ -420,10 +447,7 @@ async function tickLivePnl() {
     const byKey = new Map(rows.map(row => [row.dataset.key, row]));
     for (const trade of trades) {
       const row = byKey.get(tradeKey(trade));
-      const live = Number(trade.live_pnl);
-      const pnl = row.querySelector(".pnl");
-      pnl.textContent = Number.isFinite(live) ? money(live) : "no bid";
-      pnl.className = "pnl" + (!Number.isFinite(live) ? "" : live < 0 ? " neg" : live > 0 ? " pos" : "");
+      paintPnl(row.querySelector(".pnl"), trade.live_pnl, false);
       box.appendChild(row);
     }
   } catch (err) {

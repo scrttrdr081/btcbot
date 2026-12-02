@@ -499,8 +499,21 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/live")
     def live_marks(run: str = "live") -> JSONResponse:
-        """Open-trade marks only, so the dashboard can refresh them every second."""
-        return JSONResponse({"trades": _open_trades(database, run)})
+        """Open-trade marks and the live P&L of each model that is in one of them."""
+        trades = _open_trades(database, run)
+        rows = _leaderboard(database, run)
+        trading = {trade["strategy"] for trade in trades}
+        models = [
+            {"strategy": row["strategy"], "live_pnl": row["live_pnl"]}
+            for row in rows
+            if row["strategy"] in trading
+        ]
+        account = sum((Decimal(row["live_pnl"] or "0") for row in rows), Decimal("0"))
+        return JSONResponse({
+            "trades": trades,
+            "models": models,
+            "account": format(account, "f"),
+        })
 
     @app.get("/api/leaderboard")
     def leaderboard(run: str = "live") -> JSONResponse:
