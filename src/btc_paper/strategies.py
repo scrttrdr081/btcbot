@@ -227,6 +227,11 @@ class GaziWallet:
         )
 
 
+def _fair_value_optimized(stake: Decimal, data_dir: Path | None):
+    from btc_paper.fair_opt import FairValueOptimized
+    return FairValueOptimized(stake, data_dir)
+
+
 def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None) -> list:
     from btc_paper.strategies_phase2 import (
         CrossWindow,
@@ -243,6 +248,7 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
     return [
         ReversalScalp(ReversalParams.load(data_dir)),
         FairValue(stake),
+        _fair_value_optimized(stake, data_dir),
         LateMomentum(stake),
         CrossWindow(stake),
         PairArb(),

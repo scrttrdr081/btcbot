@@ -72,9 +72,20 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
     session._versions = {strategy.name: str(getattr(strategy, "version", "1")) for strategy in strategies}
     last_prune = 0.0
     last_reload = 0.0
+    last_learn = 0.0
     while not collector._stop.is_set():
         started = time.time()
         now_ms = int(started * 1000)
+        if started - last_learn > 60:
+            try:
+                from btc_paper.fair_opt import refresh_profile
+                note = refresh_profile(db, settings.data_dir)
+                if note:
+                    db.add_research(now_ms, "fair_opt", "Fair value optimized", note)
+                    log.info("fair value optimized %s", note)
+            except Exception:
+                log.exception("fair value optimized profile failed")
+            last_learn = started
         if started - last_reload > 10:
             # The evolver turns a candidate on by writing status=paper.
             # Pick that up without a restart, and drop anything it retired.

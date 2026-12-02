@@ -85,6 +85,7 @@ entirely below zero. It does not retire them itself.
 | --- | --- |
 | `reversal_scalp` | After a move that is large versus recent volatility in the first two minutes, buy the side offered at 5–10 cents and sell it into the bid at a take-profit (default 20 cents, or 2× entry) or in the last 25 seconds. This is the owner's discretionary rule. Thresholds are configurable. |
 | `fair_value` | A zero-drift model from spot, the published price to beat, time left, and short-term volatility. Buy when that probability beats the ask by 4 cents after the taker fee, and hold to resolution. The spot feed is not Chainlink, so the hurdle is there on purpose. |
+| `fair_value_optimized` | The same model. It skips the slices that have been losing: asks under 30 cents, an edge of 10 cents or more, 5-minute Down, and the last minute of a 5-minute window. The runner rebuilds those gates every minute from settled fair-value trades. A gate moves only after eight settled trades. |
 | `late_momentum` | In the last 20–75 seconds, a lead of about 1.25 standard deviations is hard for the ending 60-second TWAP to give back. Buy the leader if the ask is still under 85 cents. |
 | `cross_window` | The 5-minute book reprices faster than the 15-minute book on the same move. Buy the 15-minute side when the 5-minute mid is at least 8 cents through its ask and spot agrees. |
 | `pair_arb` | Buy Up and Down on the same snapshot when both asks plus taker fees cost under 99 cents. The pair pays $1. A missed second leg is a directional leftover, and the fill log shows it. |
