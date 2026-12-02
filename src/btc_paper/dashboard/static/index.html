@@ -68,6 +68,19 @@
   .pos { color: var(--green); } .neg { color: var(--red); }
   .k { color: var(--muted); font-size: 10px; letter-spacing: 0.12em; }
   .hold { color: var(--ink); }
+  .trade {
+    display: grid;
+    grid-template-columns: minmax(180px, 1.1fr) minmax(220px, 1.6fr) 90px 140px 130px;
+    gap: 12px; align-items: center;
+    background: #100c18; border: 1px solid var(--line); border-left: 3px solid var(--blue);
+    padding: 12px 14px;
+  }
+  .trade .side { letter-spacing: 0.08em; }
+  .trade .entry { font-size: 16px; }
+  @media (max-width: 980px) {
+    .trade { grid-template-columns: 1fr 1fr; }
+    .trade .market { grid-column: 1 / -1; }
+  }
   .page h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.14em; color: var(--mag); font-weight: 600; }
   .panel { border: 1px solid var(--line); background: var(--panel); padding: 14px; }
   table { width: 100%; border-collapse: collapse; }
@@ -133,7 +146,7 @@ setInterval(tickClock, 1000);
 
 function drawNav() {
   document.getElementById("nav").innerHTML = [
-    ["/", "STRATEGIES"], ["/review", "SCORECARD"], ["/approvals", "APPROVALS"], ["/research", "RESEARCH"]
+    ["/", "TRADES"], ["/strategies", "STRATEGIES"], ["/review", "SCORECARD"], ["/approvals", "APPROVALS"], ["/research", "RESEARCH"]
   ].map(([href, label]) => `<a class="${path === href ? "on" : ""}" href="${href}">${label}</a>`).join("");
 }
 drawNav();
@@ -204,6 +217,44 @@ function strategyRow(r) {
   </a>`;
 }
 
+function tradeRow(trade) {
+  const live = Number(trade.live_pnl);
+  const pnlClass = !Number.isFinite(live) ? "" : live < 0 ? "neg" : live > 0 ? "pos" : "";
+  const pnl = Number.isFinite(live) ? money(live) : "no bid";
+  const entry = Number(trade.entry);
+  const shares = Number(trade.size);
+  const market = `${(trade.duration || "").toUpperCase()} ${trade.title || ""}`.trim();
+  return `<a class="trade" href="/s/${trade.strategy}">
+    <div><div class="k">MODEL</div><div class="name">${trade.label}</div></div>
+    <div class="market"><div class="k">MARKET</div><div>${market}</div></div>
+    <div><div class="k">SIDE</div><div class="side">${trade.outcome}</div></div>
+    <div><div class="k">ENTRY</div><div class="entry">${Number.isFinite(entry) ? entry.toFixed(2) : "—"} <span class="k">${Number.isFinite(shares) ? shares.toFixed(0) + " sh" : ""}</span></div></div>
+    <div><div class="k">LIVE P&amp;L</div><div class="pnl ${pnlClass}">${pnl}</div></div>
+  </a>`;
+}
+
+async function trades() {
+  const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
+  if (!data || !board) return;
+  paintMarkets(data);
+  const open = board.trades || [];
+  const total = open.reduce((sum, trade) => sum + (Number(trade.live_pnl) || 0), 0);
+  const bookTotal = (board.rows || []).reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
+  const totalEl = document.querySelector("#livepnl strong");
+  if (totalEl) {
+    totalEl.textContent = money(bookTotal);
+    totalEl.className = bookTotal < 0 ? "neg" : bookTotal > 0 ? "pos" : "";
+  }
+  const body = open.length
+    ? open.map(tradeRow).join("")
+    : `<div class="panel">No open trades. Models that are flat are on Strategies.</div>`;
+  const y = window.scrollY;
+  document.getElementById("app").innerHTML = `
+    <div class="panel page"><h2>OPEN TRADES</h2><p>Open P&amp;L ${money(total)} across ${open.length} position${open.length === 1 ? "" : "s"}. Marked at the current bid.</p></div>
+    <div class="rows">${body}</div>`;
+  if (y) window.scrollTo(0, y);
+}
+
 async function desk() {
   const [data, board] = await Promise.all([get("/api/desk"), get("/api/leaderboard")]);
   if (!data || !board) return;
@@ -269,9 +320,9 @@ async function review() {
   );
 }
 
-const pages = {"/": desk, "/approvals": approvals, "/research": research, "/review": review};
+const pages = {"/": trades, "/strategies": desk, "/approvals": approvals, "/research": research, "/review": review};
 function show() {
-  const run = pages[path] || (path.startsWith("/s/") ? strategy : desk);
+  const run = pages[path] || (path.startsWith("/s/") ? strategy : trades);
   run().catch((err) => { document.getElementById("app").innerHTML = `<div class="panel">Could not load (${err}).</div>`; });
 }
 let inflight = false;
@@ -279,9 +330,9 @@ async function refresh() {
   if (inflight) return;
   inflight = true;
   try {
-    const run = pages[path] || (path.startsWith("/s/") ? strategy : desk);
+    const run = pages[path] || (path.startsWith("/s/") ? strategy : trades);
     await run();
-    if (path !== "/") {
+    if (path !== "/" && path !== "/strategies") {
       const data = await get("/api/desk");
       if (data) paintMarkets(data);
     }

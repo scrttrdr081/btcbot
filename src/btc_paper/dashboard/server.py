@@ -329,6 +329,7 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
                     "size": row["size"],
                     "avg_price": row["avg_price"],
                     "title": row["title"],
+                    "duration": row["duration"],
                     "reason": row["reason"],
                     "mark": None if mark is None else format(mark, "f"),
                 }
@@ -341,6 +342,32 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
             },
         })
     return rows
+
+
+def _open_trades(database: Database, run_id: str) -> list[dict]:
+    """One row per open position: model, market, entry, and that position's live P&L."""
+    from btc_paper.strategies import build_strategies
+
+    labels = {strategy.name: strategy.label for strategy in build_strategies()}
+    books = {row["condition_id"]: row for row in database.latest_snapshots()}
+    trades = []
+    for row in database.open_positions(run_id):
+        mark = _leg_mark(row, books.get(row["condition_id"]))
+        if mark is not None:
+            mark += Decimal(row.get("realized_pnl") or "0")
+        trades.append({
+            "strategy": row["strategy"],
+            "label": labels.get(row["strategy"], row["strategy"]),
+            "duration": row["duration"] or "",
+            "title": row["title"] or "",
+            "outcome": row["outcome"],
+            "size": row["size"],
+            "entry": row["avg_price"],
+            "notional": row["notional"],
+            "live_pnl": None if mark is None else format(mark, "f"),
+        })
+    trades.sort(key=lambda item: (item["duration"], item["label"], item["outcome"]))
+    return trades
 
 
 def create_app(db: Database | None = None) -> FastAPI:
@@ -396,6 +423,7 @@ def create_app(db: Database | None = None) -> FastAPI:
         return HTMLResponse(_login_page("Wrong password."), status_code=401)
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/strategies", response_class=HTMLResponse)
     @app.get("/s/{name}", response_class=HTMLResponse)
     @app.get("/approvals", response_class=HTMLResponse)
     @app.get("/research", response_class=HTMLResponse)
@@ -412,7 +440,11 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/leaderboard")
     def leaderboard(run: str = "live") -> JSONResponse:
-        return JSONResponse({"rows": _leaderboard(database, run), "live_trading": False})
+        return JSONResponse({
+            "rows": _leaderboard(database, run),
+            "trades": _open_trades(database, run),
+            "live_trading": False,
+        })
 
     @app.get("/api/strategy/{name}")
     def strategy_page(name: str, run: str = "live") -> JSONResponse:
