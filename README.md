@@ -112,7 +112,7 @@ It does not place orders and it does not need a private key.
 ## What it does
 
 - Finds the current BTC 5m and 15m windows from the public Gamma API.
-  Slugs are `btc-updown-5m-<unix>` and `btc-updown-15m-<unix>`, aligned to UTC.
+  Slugs are `btc-updown-5m-<unix>` and `btc-updown-15m-<unix>`. The windows themselves are aligned to UTC. The desk clock, fill times, and the daily P&L day are America/Phoenix (MST, no daylight saving). Market titles still use the exchange's own ET wording.
 - Reads both outcome books from the CLOB REST API and the public market
   websocket (`wss://ws-subscriptions-clob.polymarket.com/ws/market`).
 - Stores top-of-book snapshots, Gamma's price to beat and final price, and

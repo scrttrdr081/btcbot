@@ -115,9 +115,9 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
 
 
 def _tick(settings, db, collector, strategies, session, now_ms: int) -> None:
-    from datetime import datetime, timezone
+    from btc_paper.clock import mst_day
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = mst_day()
     results = combine_positions(db.positions("live"))
     days = daily_pnl(results)
     session.daily_pnl = days.get(today, Decimal("0"))
@@ -203,10 +203,8 @@ def _record_snapshot(db: Database, collector: Collector, market: TrackedMarket, 
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    from btc_paper.clock import configure_logging
+    configure_logging()
     settings = Settings.from_env()
     if live_trading_enabled():
         log.warning(

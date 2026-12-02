@@ -71,7 +71,8 @@ def scan(db: Database, since_ms: int) -> list[str]:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from btc_paper.clock import configure_logging
+    configure_logging()
     settings = Settings.from_env()
     db = Database(settings.db_path)
     sync_registry(db, build_strategies(settings.paper_stake_usdc, settings.data_dir), "researcher")

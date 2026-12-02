@@ -106,7 +106,7 @@
   <div class="stat" id="spot"><b>BTC SPOT</b><strong>—</strong></div>
   <div class="stat" id="m5"><b>5m UP / DOWN</b><strong>—</strong></div>
   <div class="stat" id="m15"><b>15m UP / DOWN</b><strong>—</strong></div>
-  <div class="stat" id="clock"><b>UTC</b><strong>—</strong></div>
+  <div class="stat" id="clock"><b>MST</b><strong>—</strong></div>
   <div class="stat" id="pulse"><b>FEED</b><strong>—</strong></div>
   <div class="off">ORDERS OFF</div>
 </header>
@@ -125,10 +125,16 @@ const money = (n) => {
   const sign = x > 0 ? "+" : "";
   return sign + "$" + x.toFixed(2);
 };
-const when = (ms) => ms ? new Date(ms).toISOString().slice(11, 16) : "";
+const mstClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Phoenix", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+const mstHour = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Phoenix", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const when = (ms) => ms ? mstHour.format(new Date(ms)) : "";
 function tickClock() {
   const el = document.querySelector("#clock strong");
-  if (el) el.textContent = new Date().toISOString().slice(11, 19);
+  if (el) el.textContent = mstClock.format(new Date());
   const age = feedAt ? (Date.now() - feedAt) / 1000 : null;
   const pulse = document.querySelector("#pulse strong");
   if (pulse) {

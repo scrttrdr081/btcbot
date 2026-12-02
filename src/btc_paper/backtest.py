@@ -6,7 +6,7 @@ import argparse
 import json
 import logging
 from collections import defaultdict
-from datetime import datetime, timezone
+from btc_paper.clock import now_mst
 from decimal import Decimal
 
 from btc_paper.collector import TrackedMarket
@@ -121,13 +121,14 @@ def replay(db: Database, run_id: str, names: set[str] | None, latency_ms: int, s
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from btc_paper.clock import configure_logging
+    configure_logging()
     parser = argparse.ArgumentParser(description="Replay recorded books through paper strategies.")
     parser.add_argument("--strategy", action="append", default=[], help="Strategy name. Repeatable. Default: all.")
     args = parser.parse_args()
     settings = Settings.from_env()
     db = Database(settings.db_path)
-    run_id = "backtest-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_id = "backtest-" + now_mst().strftime("%Y%m%dT%H%M%S")
     names = set(args.strategy) or None
     report = replay(db, run_id, names, settings.paper_latency_ms, settings.paper_stake_usdc)
     print(json.dumps(report, indent=2))

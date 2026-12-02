@@ -66,7 +66,8 @@ def scorecard(db: Database, run_id: str = "live") -> dict:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from btc_paper.clock import configure_logging
+    configure_logging()
     settings = Settings.from_env()
     db = Database(settings.db_path)
     log.info("reviewer writing to %s", settings.db_path)

@@ -7,7 +7,7 @@ import hmac
 import json
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from btc_paper.clock import mst_day, now_mst
 from decimal import Decimal
 from pathlib import Path
 
@@ -109,7 +109,7 @@ def _age(updated_ms: int | None, now_ms: int) -> float | None:
 def build_payload(db: Database, run_id: str) -> dict:
     now_ms = int(time.time() * 1000)
     now_s = now_ms / 1000
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = mst_day()
     strategies = build_strategies()
     positions = db.positions(run_id)
     results = combine_positions(positions)
@@ -200,7 +200,7 @@ def build_payload(db: Database, run_id: str) -> dict:
             "age_s": _age(row["updated_ms"], now_ms),
         })
     return {
-        "now": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "now": now_mst().isoformat(timespec="seconds"),
         "run_id": run_id,
         "runs": db.run_ids(),
         "live_trading": live_trading_enabled(),
@@ -254,7 +254,7 @@ def _leaderboard(database: Database, run_id: str) -> list[dict]:
     from btc_paper.metrics import combine_positions, mean_pnl_interval, summarize, wilson_interval
     from btc_paper.strategies import build_strategies
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = mst_day()
     results = combine_positions(database.positions(run_id))
     latest_books = {row["condition_id"]: row for row in database.latest_snapshots()}
     meta = {row["name"]: row for row in database.strategies()}

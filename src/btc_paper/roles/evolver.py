@@ -119,7 +119,8 @@ def evolve_once(db: Database) -> list[str]:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from btc_paper.clock import configure_logging
+    configure_logging()
     settings = Settings.from_env()
     db = Database(settings.db_path)
     log.info("evolver writing to %s", settings.db_path)

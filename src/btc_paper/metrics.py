@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from btc_paper.clock import mst_day
 from decimal import Decimal
 
 
@@ -114,13 +114,13 @@ def max_drawdown(pnls: list[Decimal]) -> Decimal:
 def sharpe_like(daily_pnls: list[Decimal]) -> tuple[float | None, str]:
     """Annualized Sharpe on daily P&L. Needs two days with variation."""
     if len(daily_pnls) < 2:
-        return None, "needs at least two UTC days"
+        return None, "needs at least two MST days"
     values = [float(item) for item in daily_pnls]
     mean = sum(values) / len(values)
     var = sum((item - mean) ** 2 for item in values) / (len(values) - 1)
     if var <= 0:
         return None, "daily P&L has no variation"
-    return mean / math.sqrt(var) * math.sqrt(365.0), f"{len(values)} UTC days"
+    return mean / math.sqrt(var) * math.sqrt(365.0), f"{len(values)} MST days"
 
 
 def daily_pnl(results: list[MarketResult]) -> dict[str, Decimal]:
@@ -128,13 +128,13 @@ def daily_pnl(results: list[MarketResult]) -> dict[str, Decimal]:
     for result in results:
         if result.settled_ms <= 0:
             continue
-        day = datetime.fromtimestamp(result.settled_ms / 1000, tz=timezone.utc).date().isoformat()
+        day = mst_day(result.settled_ms)
         buckets[day] += result.pnl
     return dict(buckets)
 
 
 def losing_day_streak(days: dict[str, Decimal], today: str) -> int:
-    """Consecutive losing UTC days ending yesterday. Today is still open."""
+    """Consecutive losing MST days ending yesterday. Today is still open."""
     ordered = [day for day in sorted(days) if day < today]
     streak = 0
     for day in reversed(ordered):
@@ -162,7 +162,7 @@ class Summary:
 
 def summarize(results: list[MarketResult], today: str | None = None) -> Summary:
     if today is None:
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = mst_day()
     pnls = [item.pnl for item in results]
     wins = sum(1 for item in results if item.pnl > 0)
     edges = [item.edge for item in results if item.edge is not None]
