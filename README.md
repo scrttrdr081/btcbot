@@ -268,10 +268,10 @@ with `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER`, and
 `POLYMARKET_SIGNATURE_TYPE` supplied in the environment. A Chainlink key is
 only needed for the official TWAP stream. None of those belong in the repo.
 
-Risk limits (`MAX_STAKE_USDC`, `MAX_DAILY_LOSS_USDC`, `KILL_SWITCH`, and a
-pause after 3 losing days) exist and default to off, which is what phase 1
-asked for. Turn on `RISK_LIMITS_ENABLED` when you want the paper loop to
-obey them. They do not enable live orders.
+A single paper order still cannot stake more than `MAX_STAKE_USDC` (default
+$25), and `KILL_SWITCH` still rejects every order. The running account P&L
+does not stop trading. `MAX_DAILY_LOSS_USDC` and the three-losing-day pause
+are not applied. None of this enables live orders.
 
 ## What the simulation leaves out
 

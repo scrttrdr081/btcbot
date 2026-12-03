@@ -151,6 +151,7 @@ def test_wilson_interval_is_wide_on_a_small_sample():
 def test_approver_rejects_stake_and_live_actions(tmp_path: Path):
     approver = Approver(RiskConfig(True, Decimal("25"), Decimal("100"), False, 3))
     assert approver.review(Decimal("10"), Decimal("0"), 0, "buy").approved
+    assert approver.review(Decimal("10"), Decimal("-500"), 9, "buy").approved
     assert approver.review(Decimal("40"), Decimal("0"), 0, "buy").approved is False
     assert approver.review(Decimal("1"), Decimal("0"), 0, "live").approved is False
     off = Approver(RiskConfig(False, Decimal("25"), Decimal("100"), True, 3))

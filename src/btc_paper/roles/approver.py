@@ -1,9 +1,10 @@
 """Risk approver. Every proposed paper order is accepted or rejected here, with a reason.
 
-The approver never forwards an order to the live module. A kill switch, a
-stake above the cap, a daily loss past the cap, or three losing days reject
-the order. When RISK_LIMITS_ENABLED is false the numeric caps are not applied,
-and the log says so. The kill switch still rejects.
+The approver never forwards an order to the live module. A kill switch or a
+stake above the cap rejects the order. The running paper P&L does not. This
+desk is searching for a profitable strategy, and the summed result is not an
+account balance. When RISK_LIMITS_ENABLED is false the stake cap is not
+applied. The kill switch still rejects.
 """
 
 from __future__ import annotations
@@ -42,8 +43,5 @@ class Approver:
                 False,
                 f"stake {stake_usdc:.2f} exceeds max {self.limits.max_stake_usdc}",
             )
-        if daily_pnl <= -self.limits.max_daily_loss_usdc:
-            return Approval(False, "max daily loss reached")
-        if losing_days >= self.limits.pause_after_losing_days:
-            return Approval(False, f"{losing_days} losing days in a row")
-        return Approval(True, "within stake, daily loss, and losing-day limits")
+        # daily_pnl and losing_days are the running paper result. They do not block.
+        return Approval(True, "within the stake cap")

@@ -1,9 +1,9 @@
 """Risk limits for a later live phase.
 
-Phase 1 leaves them off. The collector records the config and the dashboard
-shows it. Paper orders are rejected by these checks only when
-RISK_LIMITS_ENABLED is true. The three-losing-day pause is the rule in the
-Gazi post's Risk bot; it is wired here and still disabled by default.
+Paper orders are rejected by the stake cap and the kill switch when
+RISK_LIMITS_ENABLED is true. The running paper P&L does not stop new
+trades. The daily-loss and losing-day fields are kept so an old config
+still loads. They are not applied.
 """
 
 from __future__ import annotations
@@ -32,8 +32,5 @@ class RiskConfig:
             return False, "kill switch is on"
         if stake_usdc > self.max_stake_usdc:
             return False, f"stake {stake_usdc} exceeds max {self.max_stake_usdc}"
-        if daily_pnl <= -self.max_daily_loss_usdc:
-            return False, "max daily loss reached"
-        if losing_days >= self.pause_after_losing_days:
-            return False, f"{losing_days} losing days in a row"
+        # daily_pnl and losing_days are recorded elsewhere. They do not block.
         return True, "ok"
