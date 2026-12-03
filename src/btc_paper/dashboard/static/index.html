@@ -313,6 +313,15 @@ async function desk() {
   if (!data || !board) return;
   paintMarkets(data);
   const active = (board.rows || []).filter(row => row.status !== "retired");
+  // Settled P&L only. A live mark does not move a row; a market close does.
+  active.sort((a, b) => {
+    const ap = Number(a.total_pnl);
+    const bp = Number(b.total_pnl);
+    const left = Number.isFinite(ap) ? ap : Number.NEGATIVE_INFINITY;
+    const right = Number.isFinite(bp) ? bp : Number.NEGATIVE_INFINITY;
+    if (right !== left) return right - left;
+    return String(a.label || a.strategy).localeCompare(String(b.label || b.strategy));
+  });
   const total = active.reduce((sum, row) => sum + (Number(row.live_pnl) || 0), 0);
   const totalEl = document.querySelector("#livepnl strong");
   if (totalEl) {
