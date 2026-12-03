@@ -154,7 +154,7 @@ def _mined(rule: LeaderHold) -> LeaderHold:
 
 
 def evolved_strategies() -> list:
-    """Holdout rules can go on paper. Mined bands stay visible and do not trade."""
+    """Holdout rules can go on paper. The never-traded bands were retired."""
     return [
         LeaderHold(
             "holdout_5m", "Holdout 5m",
@@ -164,15 +164,20 @@ def evolved_strategies() -> list:
             "holdout_15m", "Holdout 15m",
             Decimal("0.60"), Decimal("0.85"), 90, 220, Decimal("5"), ("15m",),
         ),
-        _mined(LeaderHold("leader_open", "Leader open", Decimal("0.55"), Decimal("0.70"), 90, 220, Decimal("5"))),
-        _mined(LeaderHold("leader_clip", "Leader clip", Decimal("0.50"), Decimal("0.70"), 20, 90, Decimal("5"))),
-        _mined(LeaderHold("leader_favorite", "Leader favorite", Decimal("0.80"), Decimal("0.92"), 15, 60, Decimal("5"))),
-        _mined(LeaderHold("leader_hold", "Leader hold", Decimal("0.55"), Decimal("0.80"), 40, 150)),
-        _mined(LeaderHold("leader_tight", "Leader tight", Decimal("0.62"), Decimal("0.78"), 50, 120)),
-        _mined(LeaderHold("leader_late", "Leader late", Decimal("0.60"), Decimal("0.85"), 20, 75)),
-        TightPair("tight_pair", "Tight pair", Decimal("0.95")),
-        TightPair("tighter_pair", "Tighter pair", Decimal("0.93")),
     ]
+
+
+# These never placed a trade. Their slots now run variations of models that did.
+REPLACED_IDLE = (
+    "leader_open",
+    "leader_clip",
+    "leader_favorite",
+    "leader_hold",
+    "leader_tight",
+    "leader_late",
+    "tight_pair",
+    "tighter_pair",
+)
 
 
 def view_from_snapshot(market: dict, snap: dict) -> MarketView:

@@ -84,6 +84,33 @@ def test_fair_value_skips_a_side_the_book_has_marked_dead():
     assert [item.outcome for item in live] == ["Up"]
 
 
+def test_profitable_variations_keep_the_original_and_narrow_the_window():
+    from btc_paper.strategies_phase2 import (
+        FairValue15m,
+        FairValueBook,
+        LateMomentum,
+        LateMomentum15m,
+        LateMomentumWide,
+    )
+
+    five = view()
+    assert FairValue().decide(five)
+    assert FairValue15m().decide(five) == []
+    assert [item.outcome for item in FairValue15m().decide(view(duration="15m", tte_seconds=400))] == ["Up"]
+
+    thin = view(up=book("0.78", "0.82", "10"))
+    assert FairValue().decide(thin)
+    assert FairValueBook().decide(thin) == []
+    assert FairValueBook().decide(five)
+
+    late = view(tte_seconds=50)
+    assert [item.outcome for item in LateMomentum().decide(late)] == ["Up"]
+    assert LateMomentum15m().decide(late) == []
+    assert LateMomentum().decide(view(tte_seconds=100)) == []
+    wider = view(tte_seconds=100, up=book("0.68", "0.70"))
+    assert [item.outcome for item in LateMomentumWide().decide(wider)] == ["Up"]
+
+
 def test_last_call_waits_for_the_late_window():
     early_5m = view(duration="5m", tte_seconds=180)
     assert FairValue().decide(early_5m)

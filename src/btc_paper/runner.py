@@ -67,6 +67,13 @@ async def _loop(settings: Settings, db: Database, collector: Collector) -> None:
     strategies = attach_iterations(db, build_strategies(settings.paper_stake_usdc, settings.data_dir))
     strategies.extend(load_research_setups(db))
     sync_registry(db, strategies, "runner start")
+    from btc_paper.experiments import REPLACED_IDLE
+    for name in REPLACED_IDLE:
+        db.set_strategy_status(
+            name, "retired",
+            "Replaced. It never took a trade. The slot now runs a variation of a model that has made money.",
+            int(time.time() * 1000),
+        )
     strategies = active_strategies(db, strategies)
     approver = Approver(RiskConfig(
         enabled=settings.risk_limits_enabled,

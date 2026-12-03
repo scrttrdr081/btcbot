@@ -314,6 +314,89 @@ class FairValueLastCall(FairValue):
         ]
 
 
+def _retag(intents: list[Intent], prefix: str) -> list[Intent]:
+    return [replace(intent, reason=prefix + intent.reason) for intent in intents]
+
+
+class FairValue15m(FairValue):
+    """Fair value on 15-minute markets only. The original model is unchanged."""
+
+    name = "fair_value_15m"
+    label = "Fair value 15m"
+    version = "1"
+    blurb = (
+        "The same 4-cent fair-value buy, 15-minute markets only. "
+        "That is the window where fair value has made its money."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m":
+            return []
+        return _retag(super().decide(view), "15m ")
+
+
+class FairValue5m(FairValue):
+    """Fair value on 5-minute markets, with a higher edge hurdle."""
+
+    name = "fair_value_5m"
+    label = "Fair value 5m"
+    version = "1"
+    min_edge = Decimal("0.06")
+    blurb = (
+        "Fair value on 5-minute markets only, and only when the model beats "
+        "the ask by 6 cents after the fee. The original model still uses 4 cents."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "5m":
+            return []
+        return _retag(super().decide(view), "5m ")
+
+
+class FairValueBook(FairValue):
+    """Fair value only when the ask we lift has at least $25 resting on it."""
+
+    name = "fair_value_book"
+    label = "Fair value book"
+    version = "1"
+    blurb = (
+        "The same fair-value buy, skipped when less than $25 is sitting on "
+        "the ask. Thin asks have been the noisy ones."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        kept = []
+        for intent in super().decide(view):
+            book = view.up if intent.outcome == "Up" else view.down
+            if book.ask is None or book.ask * book.ask_size < Decimal("25"):
+                continue
+            kept.append(replace(intent, reason="book " + intent.reason))
+        return kept
+
+
+class FairValueMid(FairValue):
+    """Fair value in the middle of the window, not the open and not the close."""
+
+    name = "fair_value_mid"
+    label = "Fair value mid"
+    version = "1"
+    blurb = (
+        "Fair value with 1–3 minutes left on a 5-minute market, or 2–10 minutes "
+        "left on a 15-minute market."
+    )
+    thesis = blurb
+    _window = {"5m": (60.0, 180.0), "15m": (120.0, 600.0)}
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        band = self._window.get(view.duration)
+        if band is None or not (band[0] <= view.tte_seconds <= band[1]):
+            return []
+        return _retag(super().decide(view), "mid ")
+
+
 class LateMomentum:
     """In the last minute, buy the side the remaining move already favors.
 
@@ -333,17 +416,24 @@ class LateMomentum:
 
     def __init__(self, stake: Decimal = Decimal("15")) -> None:
         self.stake = stake
+        self.tte_lo = 20.0
+        self.tte_hi = 75.0
+        self.z_min = 1.25
+        self.max_ask = Decimal("0.85")
+        self.durations = ("5m", "15m")
 
     def decide(self, view: MarketView) -> list[Intent]:
-        if not (20 <= view.tte_seconds <= 75) or view.held("Up").size or view.held("Down").size:
+        if view.duration not in self.durations:
+            return []
+        if not (self.tte_lo <= view.tte_seconds <= self.tte_hi) or view.held("Up").size or view.held("Down").size:
             return []
         z = _z_move(view, view.tte_seconds)
-        if z is None or abs(z) < 1.25:
+        if z is None or abs(z) < self.z_min:
             return []
         outcome = "Up" if z > 0 else "Down"
         book = view.up if outcome == "Up" else view.down
         ask = book.ask
-        if ask is None or ask > Decimal("0.85") or ask < Decimal("0.15") or book.ask_size < view.min_size:
+        if ask is None or ask > self.max_ask or ask < Decimal("0.15") or book.ask_size < view.min_size:
             return []
         shares = min((self.stake / ask).to_integral_value(), book.ask_size)
         if shares < view.min_size:
@@ -356,6 +446,39 @@ class LateMomentum:
             model_prob=side_p,
             reason=f"late {outcome} z={z:.2f} ask={ask} tte={view.tte_seconds:.0f}s",
         )]
+
+
+class LateMomentum15m(LateMomentum):
+    """Late momentum on 15-minute markets only."""
+
+    name = "late_momentum_15m"
+    label = "Late momentum 15m"
+    version = "1"
+    blurb = "Late momentum on 15-minute markets only. That window has been the profitable half."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        super().__init__(stake)
+        self.durations = ("15m",)
+
+
+class LateMomentumWide(LateMomentum):
+    """Late momentum with a wider clock and a slightly easier stretch."""
+
+    name = "late_momentum_wide"
+    label = "Late momentum wide"
+    version = "1"
+    blurb = (
+        "Last 20–120 seconds, a 1.0 standard-deviation lead, ask under 80 cents. "
+        "Same idea as late momentum, more chances to test it."
+    )
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        super().__init__(stake)
+        self.tte_hi = 120.0
+        self.z_min = 1.0
+        self.max_ask = Decimal("0.80")
 
 
 class CrossWindow:
@@ -427,6 +550,7 @@ class PairArb:
     repeatable = False
     blurb = "Buy both sides when asks plus taker fees are under 99 cents a pair."
     thesis = blurb
+    cap = Decimal("0.99")
 
     def decide(self, view: MarketView) -> list[Intent]:
         if view.held("Up").size or view.held("Down").size:
@@ -441,7 +565,7 @@ class PairArb:
         fee_up = taker_fee(size, view.up.ask, view.fee_rate, view.fee_exponent) / size
         fee_down = taker_fee(size, view.down.ask, view.fee_rate, view.fee_exponent) / size
         locked = view.up.ask + view.down.ask + fee_up + fee_down
-        if locked > Decimal("0.99"):
+        if locked > self.cap:
             return []
         edge = Decimal(1) - locked
         return [
@@ -454,6 +578,21 @@ class PairArb:
                 reason=f"pair arb Down ask={view.down.ask} all-in={locked:.3f}",
             ),
         ]
+
+
+class PairArb15m(PairArb):
+    """Pair arb on 15-minute markets only."""
+
+    name = "pair_arb_15m"
+    label = "Pair arb 15m"
+    version = "1"
+    blurb = "Pair arb on 15-minute markets only, still under 99 cents a pair after fees."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m":
+            return []
+        return _retag(super().decide(view), "15m ")
 
 
 class MakerQuote:
@@ -505,6 +644,21 @@ class MakerQuote:
                 style="maker",
             ))
         return intents[:1]
+
+
+class MakerQuote15m(MakerQuote):
+    """Maker quote on 15-minute markets only. The 5-minute maker book has lost money."""
+
+    name = "maker_quote_15m"
+    label = "Maker quote 15m"
+    version = "1"
+    blurb = "Maker quote on 15-minute markets only. The 5-minute version of this quote has lost money."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m":
+            return []
+        return super().decide(view)
 
 
 # Last third of the window: 100s of a 5-minute market, 300s of a 15-minute market.
