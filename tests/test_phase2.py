@@ -84,6 +84,53 @@ def test_fair_value_skips_a_side_the_book_has_marked_dead():
     assert [item.outcome for item in live] == ["Up"]
 
 
+def test_optimal2_trades_only_the_settled_winner_slices():
+    from btc_paper.strategies_phase2 import Optimal215mDown, Optimal215mMakerDown, Optimal2NearStrike
+
+    # 20 dollars above a 60,000 strike is about 3bp. Down at 40 cents has edge.
+    near = view(
+        duration="15m", tte_seconds=400,
+        price_to_beat=Decimal("60000"), spot=Decimal("60020"), spot_twap=Decimal("60020"),
+        up=book("0.63", "0.65"), down=book("0.33", "0.35"),
+    )
+    down = Optimal215mDown().decide(near)
+    assert [item.outcome for item in down] == ["Down"]
+    assert down[0].max_price <= Decimal("0.60")
+    fade = Optimal2NearStrike().decide(near)
+    assert [item.outcome for item in fade] == ["Down"]
+
+    # 50bp above the strike is outside both gates.
+    far = view(
+        duration="15m", tte_seconds=400,
+        price_to_beat=Decimal("60000"), spot=Decimal("60300"), spot_twap=Decimal("60300"),
+        up=book("0.63", "0.65"), down=book("0.33", "0.35"),
+    )
+    assert Optimal215mDown().decide(far) == []
+    assert Optimal2NearStrike().decide(far) == []
+
+    # 5-minute Up only when spot is just below the strike. A 15m Up fade is not this rule.
+    five = view(
+        duration="5m", tte_seconds=120,
+        price_to_beat=Decimal("60000"), spot=Decimal("59980"), spot_twap=Decimal("59980"),
+        up=book("0.30", "0.32"), down=book("0.66", "0.68"),
+    )
+    assert [item.outcome for item in Optimal2NearStrike().decide(five)] == ["Up"]
+    assert Optimal2NearStrike().decide(view(
+        duration="15m", tte_seconds=400,
+        price_to_beat=Decimal("60000"), spot=Decimal("59980"), spot_twap=Decimal("59980"),
+        up=book("0.33", "0.35"), down=book("0.63", "0.65"),
+    )) == []
+
+    maker = view(
+        duration="15m", tte_seconds=400,
+        price_to_beat=Decimal("60000"), spot=Decimal("60020"), spot_twap=Decimal("60020"),
+        up=book("0.61", "0.65"), down=book("0.35", "0.39"),
+    )
+    quote = Optimal215mMakerDown().decide(maker)
+    assert len(quote) == 1 and quote[0].outcome == "Down" and quote[0].style == "maker"
+    assert Optimal215mMakerDown().decide(view(duration="5m", tte_seconds=120)) == []
+
+
 def test_profitable_variations_keep_the_original_and_narrow_the_window():
     from btc_paper.strategies_phase2 import (
         FairValue15m,

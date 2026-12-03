@@ -278,6 +278,113 @@ class FairValue:
         return [] if best is None else [best]
 
 
+# Spot distance from the published price to beat. 5bp and 15bp are the cuts
+# in the settled fair-value book: fading a lead inside 5bp made the money,
+# and a lead already past 15bp lost.
+_BPS = Decimal("0.0001")
+_NEAR = Decimal("5") * _BPS
+_CLOSE = Decimal("15") * _BPS
+_ASK_LO = Decimal("0.30")
+_ASK_HI = Decimal("0.60")
+
+
+def _gap(view: MarketView) -> Decimal | None:
+    """(spot − strike) / strike. Positive means spot is above the line."""
+    if view.spot is None or view.price_to_beat is None or view.price_to_beat <= 0:
+        return None
+    return (view.spot - view.price_to_beat) / view.price_to_beat
+
+
+def _sized_buy(view: MarketView, outcome: str, book, prob: float, stake: Decimal, tag: str) -> Intent | None:
+    """A fair-value buy inside the 30–60 cent band, or nothing."""
+    ask = book.ask
+    if ask is None or ask < _ASK_LO or ask > _ASK_HI:
+        return None
+    if book.ask_size < view.min_size:
+        return None
+    shares = min((stake / ask).to_integral_value(), book.ask_size)
+    if shares < view.min_size:
+        return None
+    fee = taker_fee(shares, ask, view.fee_rate, view.fee_exponent) / shares
+    edge = Decimal(f"{prob:.6f}") - ask - fee
+    if edge < Decimal("0.04"):
+        return None
+    return Intent(
+        outcome=outcome,
+        size=shares,
+        max_price=min(ask + view.tick, _ASK_HI),
+        edge=edge,
+        model_prob=prob,
+        reason=f"{tag} {outcome} p={prob:.2f} ask={ask} edge={edge:.3f} tte={view.tte_seconds:.0f}s",
+    )
+
+
+class Optimal215mDown(FairValue):
+    """15-minute Down, 30–60 cents, and only while spot is still within 15bp.
+
+    Settled fair value made its money on this side and in this price band.
+    A lead already wider than 15bp lost. The original fair value model is unchanged.
+    """
+
+    name = "optimal2-15m-down"
+    label = "Optimal2 15m down"
+    version = "1"
+    blurb = (
+        "15-minute Down only, ask 30–60 cents, model edge at least 4 cents, "
+        "and spot within 15bp of the strike. Holds to the close."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m" or view.tte_seconds < 20:
+            return []
+        if view.held("Up").size or view.held("Down").size:
+            return []
+        gap = _gap(view)
+        if gap is None or abs(gap) >= _CLOSE:
+            return []
+        prob_up = _prob(view)
+        if prob_up is None:
+            return []
+        intent = _sized_buy(view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-15m-down")
+        return [] if intent is None else [intent]
+
+
+class Optimal2NearStrike(FairValue):
+    """Fade a lead of less than 5bp, in the 30–60 cent band.
+
+    The two largest fair-value cells were 5-minute Up and 15-minute Down
+    bought while spot was on the other side of the strike by less than 5bp.
+    A wider lead lost. This trades only those two cases.
+    """
+
+    name = "optimal2-near-strike"
+    label = "Optimal2 near strike"
+    version = "1"
+    blurb = (
+        "Buy 15-minute Down when spot is above the strike by less than 5bp, "
+        "or 5-minute Up when spot is below it by less than 5bp. Ask 30–60 cents."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.tte_seconds < 20 or view.held("Up").size or view.held("Down").size:
+            return []
+        gap = _gap(view)
+        if gap is None:
+            return []
+        prob_up = _prob(view)
+        if prob_up is None:
+            return []
+        if view.duration == "15m" and Decimal("0") < gap <= _NEAR:
+            intent = _sized_buy(view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-near-strike")
+        elif view.duration == "5m" and -_NEAR <= gap < Decimal("0"):
+            intent = _sized_buy(view, "Up", view.up, prob_up, self.stake, "optimal2-near-strike")
+        else:
+            return []
+        return [] if intent is None else [intent]
+
+
 # Last 2 minutes of a 5-minute window, last 5 minutes of a 15-minute window.
 # Fair value still refuses the final 20 seconds.
 LAST_CALL_WINDOW = {"5m": 120.0, "15m": 300.0}
@@ -659,6 +766,51 @@ class MakerQuote15m(MakerQuote):
         if view.duration != "15m":
             return []
         return super().decide(view)
+
+
+class Optimal215mMakerDown(MakerQuote):
+    """Rest a 15-minute Down bid. That side won 65% of 78 maker fills.
+
+    Same back-of-queue rule as maker quote: no fee, no rebate, fill only if
+    the bid trades through. Bids stay inside 30–60 cents, where the settled
+    maker book was positive.
+    """
+
+    name = "optimal2-15m-maker-down"
+    label = "Optimal2 15m maker down"
+    version = "1"
+    blurb = (
+        "15-minute Down only. Rest a bid from 30–60 cents when the model is "
+        "at least 2 cents above it. Fill only if the bid trades through."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "15m" or view.tte_seconds < 25:
+            return []
+        if view.held("Up").size or view.held("Down").size:
+            return []
+        prob = _prob(view)
+        book = view.down
+        if prob is None or book.bid is None or book.ask is None:
+            return []
+        if book.ask - book.bid < view.tick * 2:
+            return []
+        price = book.bid
+        if price < _ASK_LO or price > _ASK_HI or price >= book.ask:
+            return []
+        fair = Decimal(f"{1 - prob:.4f}")
+        if fair < price + Decimal("0.02"):
+            return []
+        return [Intent(
+            outcome="Down",
+            size=self.shares,
+            max_price=price,
+            edge=fair - price,
+            model_prob=float(fair),
+            reason=f"optimal2-15m-maker-down bid {price} fair={fair}",
+            style="maker",
+        )]
 
 
 # Last third of the window: 100s of a 5-minute market, 300s of a 15-minute market.

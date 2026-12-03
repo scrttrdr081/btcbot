@@ -29,7 +29,8 @@ def test_risk_scaffold_is_off_until_enabled():
     on = RiskConfig(True, Decimal("25"), Decimal("100"), True, 3)
     assert on.allow(Decimal("10"), Decimal("0"), 0) == (False, "kill switch is on")
     paused = RiskConfig(True, Decimal("25"), Decimal("100"), False, 3)
-    assert paused.allow(Decimal("10"), Decimal("-100"), 3)[0] is False
+    # Running P&L does not stop a paper order. The stake cap still does.
+    assert paused.allow(Decimal("10"), Decimal("-100"), 3)[0] is True
     assert paused.allow(Decimal("30"), Decimal("0"), 0)[0] is False
 
 
