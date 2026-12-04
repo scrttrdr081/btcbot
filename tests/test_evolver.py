@@ -76,10 +76,10 @@ def test_promote_requires_the_later_markets_to_be_ahead(tmp_path):
         (mined, {"trades": 8, "pnl": 13.0, "early_pnl": 7.0, "late_trades": 4, "late_pnl": 6.0, "verdict": "mined"}),
         (late_loss, {"trades": 4, "pnl": 3.0, "early_pnl": 4.0, "late_trades": 2, "late_pnl": -1.0, "verdict": "later behind"}),
     ], 1_000)
-    assert db.strategy("holdout_5m")["status"] == "paper"
+    assert db.strategy("holdout_5m")["status"] == "candidate"
     assert db.strategy("leader_open")["status"] == "paper"
     assert db.strategy("holdout_15m")["status"] == "candidate"
-    assert any("Holdout 5m" in line for line in notes)
+    assert any("150 settled" in line for line in notes)
     paused = demote_unproven(db, [
         (mined, {"trades": 8, "pnl": 13.0, "late_trades": 4, "late_pnl": 6.0, "verdict": "mined"}),
     ], 2_000)
@@ -99,20 +99,16 @@ def test_promote_turns_on_every_positive_replay_and_leaves_a_loser(tmp_path):
         (other, {"trades": 2, "pnl": 1.0, "proven": False, "verdict": "late ahead"}),
         (pair, {"trades": 3, "pnl": -0.4, "proven": False, "verdict": "pair behind"}),
     ], 1_000)
-    assert db.strategy("leader_hold")["status"] == "paper"
-    assert db.strategy("leader_late")["status"] == "paper"
+    assert db.strategy("leader_hold")["status"] == "candidate"
+    assert db.strategy("leader_late")["status"] == "candidate"
     assert db.strategy("tight_pair")["status"] == "candidate"
-    assert any("Leader hold" in line for line in notes)
-    assert any("Leader late" in line for line in notes)
-    # A later registry sync must not demote a rule the evolver turned on.
-    leader.status = "candidate"
-    sync_registry(db, [leader], "restart")
-    assert db.strategy("leader_hold")["status"] == "paper"
+    assert any("150 settled" in line for line in notes)
 
 
-def test_demote_stops_a_rule_whose_replay_turns_negative(tmp_path):
+def test_demote_stops_a_mined_band_and_leaves_a_small_live_sample(tmp_path):
     db = Database(tmp_path / "paper.sqlite")
     rule = LeaderHold("leader_open", "Leader open", Decimal("0.55"), Decimal("0.70"), 90, 220, Decimal("5"))
+    rule.selectable = False
     _register(db, rule, status="paper")
     notes = demote_unproven(db, [
         (rule, {"trades": 8, "pnl": -1.2, "proven": False, "verdict": "now behind"}),
@@ -121,7 +117,7 @@ def test_demote_stops_a_rule_whose_replay_turns_negative(tmp_path):
     assert notes and "Paused" in notes[0]
 
 
-def test_retire_waits_for_thirty_markets(tmp_path):
+def test_pause_waits_for_one_hundred_markets(tmp_path):
     db = Database(tmp_path / "paper.sqlite")
     db.upsert_strategy("fair_value", "paper", "3", "thesis", "{}", 1, "test")
     for index in range(5):
@@ -137,7 +133,7 @@ def test_retire_waits_for_thirty_markets(tmp_path):
     assert retire_losers(db, 2_000) == []
     assert db.strategy("fair_value")["status"] == "paper"
 
-    for index in range(5, 30):
+    for index in range(5, 100):
         db.conn.execute(
             """
             INSERT INTO positions (
@@ -148,6 +144,6 @@ def test_retire_waits_for_thirty_markets(tmp_path):
         )
     db.conn.commit()
     notes = retire_losers(db, 3_000)
-    assert db.strategy("fair_value")["status"] == "retired"
+    assert db.strategy("fair_value")["status"] == "candidate"
     assert notes and "fair_value" in notes[0]
-    assert db.set_strategy_status("fair_value", "paper", "no", 4_000) is False
+    assert db.set_strategy_status("fair_value", "paper", "back", 4_000) is True

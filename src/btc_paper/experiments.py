@@ -233,7 +233,7 @@ def market_halves(markets: list[dict]) -> tuple[set[str], set[str]]:
     return early, late
 
 
-def replay_rule(db, strategy, proven_markets: int = 30, condition_ids: set[str] | None = None) -> dict:
+def replay_rule(db, strategy, proven_markets: int = 300, condition_ids: set[str] | None = None) -> dict:
     """Hold the strategy's first fill in each resolved market to the winner.
 
     When the call covers every resolved market, the result also splits into

@@ -28,7 +28,7 @@ DATA_API = "https://data-api.polymarket.com"
 SEED_WALLETS = (
     "0x03b4c58b1bb31007cb97e2c8f2216d33c805d29c",
 )
-PROVEN_MARKETS = 30
+PROVEN_MARKETS = 300
 
 
 def window_minutes(title: str) -> int | None:

@@ -1,9 +1,9 @@
-"""Reviewer process. Ranks paper strategies and says when a sample is too small.
+"""Reviewer process. Ranks strategies by expectancy per settled market.
 
-It does not retire anything by itself. A strategy whose mean P&L interval
-lies entirely below zero, with at least 30 settled markets, is flagged
-"suggest retire". Fewer markets stay "insufficient" so a handful of trades
-cannot knock a strategy out.
+A strategy is not sized up until it has 150 settled markets and a positive
+expectancy on the full sample and on the most recent 50. It is proven only
+at 300 settled markets with both halves positive. A negative expectancy
+after 100 settled markets is a pause. The reviewer does not place orders.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
+from decimal import Decimal
 
 from btc_paper.config import Settings
 from btc_paper.db import Database
@@ -18,8 +19,15 @@ from btc_paper.metrics import combine_positions, mean_pnl_interval, wilson_inter
 
 log = logging.getLogger("btc_paper.reviewer")
 
-MIN_RETIRE = 30
-MIN_TUNE = 15
+MIN_PAUSE = 100
+MIN_FOCUS = 150
+MIN_PROVEN = 300
+
+
+def _mean(pnls: list[Decimal]) -> float | None:
+    if not pnls:
+        return None
+    return float(sum(pnls, Decimal("0")) / len(pnls))
 
 
 def scorecard(db: Database, run_id: str = "live") -> dict:
@@ -28,25 +36,39 @@ def scorecard(db: Database, run_id: str = "live") -> dict:
         grouped[result.strategy].append(result)
     rows = []
     for meta in db.strategies():
-        results = grouped.get(meta["name"], [])
+        results = sorted(grouped.get(meta["name"], []), key=lambda item: item.settled_ms)
         pnls = [item.pnl for item in results]
         wins = sum(1 for item in pnls if item > 0)
         n = len(pnls)
+        half = n // 2
+        mean = _mean(pnls)
+        recent = _mean(pnls[-50:]) if n else None
+        first = _mean(pnls[:half]) if half else None
+        second = _mean(pnls[half:]) if n - half else None
         win_ci = wilson_interval(wins, n)
         mean_ci = mean_pnl_interval(pnls)
-        mean = float(sum(pnls, 0) / n) if n else None
-        if n < MIN_TUNE:
-            verdict = "insufficient"
-            suggestion = f"{n} settled markets. Do not rank this yet."
-        elif mean_ci is not None and mean_ci[1] < 0 and n >= MIN_RETIRE:
-            verdict = "losing"
-            suggestion = "Mean P&L interval is below zero. Suggest retiring or a new version."
-        elif mean is not None and mean < 0:
-            verdict = "soft"
-            suggestion = "Negative so far, and the interval still includes zero or the sample is under 30. Suggest tuning, not retirement."
+        if n >= MIN_PROVEN and first is not None and second is not None and first > 0 and second > 0:
+            verdict = "proven"
+            suggestion = f"{n} settled. Both halves positive. Proven."
+        elif n >= MIN_FOCUS and mean is not None and mean > 0 and recent is not None and recent > 0:
+            verdict = "focus"
+            suggestion = (
+                f"{n} settled, expectancy {mean:.3f}, last 50 {recent:.3f}. "
+                "Eligible to keep and to size up. Not proven until 300."
+            )
+        elif n >= MIN_PAUSE and mean is not None and mean <= 0:
+            verdict = "pause"
+            suggestion = f"{n} settled, expectancy {mean:.3f}. Pause. Negative after 100."
+        elif mean is not None and mean > 0:
+            recent_text = "n/a" if recent is None else f"{recent:.3f}"
+            verdict = "keep"
+            suggestion = (
+                f"{n} settled, expectancy {mean:.3f}, last 50 {recent_text}. "
+                "Keep the current size. Not eligible until 150 with a positive recent 50."
+            )
         else:
-            verdict = "hold"
-            suggestion = "No retirement flag. Keep it on paper."
+            verdict = "collect"
+            suggestion = f"{n} settled. Still collecting. Do not size this up."
         rows.append({
             "strategy": meta["name"],
             "version": meta["version"],
@@ -56,13 +78,22 @@ def scorecard(db: Database, run_id: str = "live") -> dict:
             "win_rate": None if n == 0 else wins / n,
             "win_ci": win_ci,
             "mean_pnl": mean,
+            "recent_pnl": recent,
+            "first_half": first,
+            "second_half": second,
             "mean_ci": mean_ci,
-            "total_pnl": float(sum(pnls, 0)),
+            "total_pnl": float(sum(pnls, Decimal("0"))),
             "verdict": verdict,
             "suggestion": suggestion,
         })
-    rows.sort(key=lambda item: (item["trades"], item["total_pnl"]), reverse=True)
-    return {"run_id": run_id, "rows": rows, "min_retire": MIN_RETIRE, "min_tune": MIN_TUNE}
+    rows.sort(key=lambda item: (item["mean_pnl"] is not None, item["mean_pnl"] or 0, item["trades"]), reverse=True)
+    return {
+        "run_id": run_id,
+        "rows": rows,
+        "min_pause": MIN_PAUSE,
+        "min_focus": MIN_FOCUS,
+        "min_proven": MIN_PROVEN,
+    }
 
 
 def main() -> None:

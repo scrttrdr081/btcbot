@@ -145,8 +145,9 @@ def try_proposals(db: Database, now_ms: int) -> list[str]:
             Decimal(row["ask_lo"]), Decimal(row["ask_hi"]), row["note"] or "",
         )
         report = replay_rule(db, rule)
-        confirmed = report["early_pnl"] > 0 and report["late_trades"] >= 2 and report["late_pnl"] > 0
-        status = "confirmed" if confirmed else "rejected"
+        # A replay is not a promotion. Paper starts only after 150 live settles.
+        confirmed = False
+        status = "rejected" if report["pnl"] <= 0 else "waiting"
         db.conn.execute(
             "UPDATE research_proposals SET status=?, note=? WHERE name=?",
             (status, report["verdict"], row["name"]),
