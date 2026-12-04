@@ -130,7 +130,7 @@ def test_open_mark_is_on_the_tick_not_a_full_rank(tmp_path):
     assert "expectancy" not in tick
 
 
-def test_open_position_stays_visible_after_the_window_clock(tmp_path):
+def test_open_position_drops_when_the_window_clock_ends(tmp_path):
     db = Database(tmp_path / "paper.sqlite")
     _seed(db)
     now = int(time.time())
@@ -159,6 +159,4 @@ def test_open_position_stays_visible_after_the_window_clock(tmp_path):
     )
     db.conn.commit()
     tick = live_tick(db)
-    assert len(tick["trades"]) == 1
-    assert tick["trades"][0]["shares"] == 14
-    assert tick["trades"][0]["outcome"] == "Down"
+    assert tick["trades"] == []
