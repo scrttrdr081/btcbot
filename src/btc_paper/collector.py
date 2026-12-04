@@ -381,15 +381,22 @@ class Collector:
                 continue
             try:
                 async with websockets.connect(
-                    self.settings.clob_ws_url, ping_interval=None, max_size=8_000_000
+                    self.settings.clob_ws_url,
+                    ping_interval=None,
+                    open_timeout=10,
+                    close_timeout=5,
+                    max_size=8_000_000,
                 ) as ws:
                     self._ws_send = ws.send
                     await self._subscribe(ws)
+                    self.note("clob_ws", "ok", "market socket connected")
                     ping = asyncio.create_task(self._ping(ws))
                     try:
-                        async for raw in ws:
-                            if self._stop.is_set():
-                                return
+                        while not self._stop.is_set():
+                            try:
+                                raw = await asyncio.wait_for(ws.recv(), timeout=30)
+                            except asyncio.TimeoutError:
+                                raise ConnectionError("market socket silent for 30s")
                             if raw == "PONG":
                                 continue
                             self._on_ws(raw)
