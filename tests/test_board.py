@@ -49,6 +49,8 @@ def test_tick_stays_small_and_the_cursor_moves_when_a_market_settles(tmp_path):
     assert row["trades"] == 1
     assert row["expectancy"] == 2.5
     assert row["win_rate"] == 1
+    assert board["starting_balance"] == 5000
+    assert board["equity"] == [[1900000, 2.5]]
     # Opened 60s into a 900s window, so it lands in the first slice.
     early = board["timing"]["rows"][0]["cells"][0]
     assert early["n"] == 1

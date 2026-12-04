@@ -351,6 +351,8 @@ def build_board(db: Database, run_id: str = "live") -> dict:
         "spot": spot,
         "paper_pnl": _f(paper_live),
         "settled_pnl": _f(paper_settled),
+        "starting_balance": 5000,
+        "equity": _equity_curve(results, {name for name, meta in registry.items() if meta.get("status") == "retired"}),
         "orders_off": True,
         "proven_bar": PROVEN,
         "focus_bar": FOCUS,
@@ -372,6 +374,26 @@ def build_board(db: Database, run_id: str = "live") -> dict:
         "timing_detail": detail,
         "iterations": iterations,
     }
+
+
+def _equity_curve(results: list, retired: set[str]) -> list[list[float]]:
+    """Cumulative settled P&L, one point per settle. The desk adds the $5,000 start."""
+    events = [
+        (result.settled_ms, result.pnl)
+        for result in results
+        if result.strategy not in retired and result.settled_ms > 0
+    ]
+    events.sort(key=lambda item: item[0])
+    total = Decimal("0")
+    points: list[list[float]] = []
+    for settled_ms, pnl in events:
+        total += pnl
+        stamp = int(settled_ms)
+        if points and points[-1][0] == stamp:
+            points[-1][1] = float(total)
+        else:
+            points.append([stamp, float(total)])
+    return points
 
 
 def settlement_cursor(db: Database, run_id: str = "live") -> str:

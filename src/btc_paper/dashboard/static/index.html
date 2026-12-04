@@ -108,6 +108,18 @@
   .bar > span { display: block; height: 100%; background: linear-gradient(90deg, #6d4dff, #b9a6ff); }
   .tiny { color: var(--faint); font-size: 11px; }
   .split { display: grid; grid-template-columns: 1.05fr 1.2fr; gap: 14px; margin-top: 14px; }
+  .live-row { align-items: stretch; }
+  .live-row .card { min-height: 280px; }
+  .bal-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  .bal-num { font-size: 34px; font-weight: 680; letter-spacing: -0.03em; line-height: 1; }
+  .bal-pnl { font-size: 22px; font-weight: 680; text-align: right; }
+  .balance-chart { width: 100%; height: 190px; display: block; margin-top: 8px; }
+  .ranges { display: flex; justify-content: flex-end; gap: 6px; }
+  .ranges button {
+    background: transparent; border: 0; color: var(--faint); border-radius: 8px;
+    padding: 4px 8px; cursor: pointer; font-size: 12px; letter-spacing: 0.04em;
+  }
+  .ranges button.on { background: #1c2430; color: var(--ink); }
   .stats { display: grid; grid-template-columns: 120px 1fr; gap: 8px 12px; align-items: center; }
   .statbox { background: #10131a; border-radius: 10px; padding: 10px; }
   .statbox b { display: block; font-size: 20px; }
@@ -333,7 +345,33 @@ function overview(data) {
         <div class="take"><b>⚡ Takeaway.</b> <span>${esc(data.timing.takeaway)}</span></div>
       </div>
     </div>
-    <div id="open-now"></div>`;
+    <div class="split live-row">
+      <div class="card">
+        <h2>IN A TRADE NOW</h2>
+        <p class="sub">Marked at the current bid, once a second.</p>
+        <div id="open-body"><p class="tiny">No open trades.</p></div>
+      </div>
+      <div class="card" id="balance-card">
+        <div class="bal-top">
+          <div>
+            <div id="acct-balance" class="bal-num">$5,000.00</div>
+            <div class="tiny">Account balance</div>
+          </div>
+          <div>
+            <div class="tiny">Live P&amp;L</div>
+            <div id="acct-pnl" class="bal-pnl">—</div>
+          </div>
+        </div>
+        <svg id="acct-chart" class="balance-chart" viewBox="0 0 560 190"></svg>
+        <div class="ranges" id="acct-ranges">
+          <button type="button" data-range="1M">1M</button>
+          <button type="button" data-range="3M">3M</button>
+          <button type="button" data-range="6M">6M</button>
+          <button type="button" data-range="1Y">1Y</button>
+          <button type="button" data-range="ALL" class="on">ALL</button>
+        </div>
+      </div>
+    </div>`;
 }
 function strategies(data) {
   const rows = data.strategies || [];
@@ -407,8 +445,8 @@ function paintSide() {
   const href = market && market.slug ? `https://polymarket.com/event/${encodeURIComponent(market.slug)}` : "https://polymarket.com";
   document.getElementById("account").innerHTML = `
     <div class="pill"><span>PAPER TRADING</span><span id="live-dot" class="live-dot">● LIVE</span></div>
-    <div class="tiny" style="margin-top:10px">Paper P&L</div>
-    <div id="paper-pnl" class="big">—</div>
+    <div class="tiny" style="margin-top:10px">Account</div>
+    <div id="paper-pnl" class="big">$5,000.00</div>
     <div class="btc"><div class="coin">₿</div><div><span>BTC/USD</span><b id="spot-price">—</b></div></div>
     <a class="out" href="${href}" target="_blank" rel="noreferrer">View on Polymarket ↗</a>
     <div class="foot" id="feed-age">Paper mode · orders off</div>`;
@@ -440,33 +478,106 @@ function patchLive(live) {
   const age = document.getElementById("feed-age");
   if (age) age.textContent = "Paper mode · orders off" + (live.feed_age_s == null ? "" : " · book " + live.feed_age_s + "s ago");
   if (!state) return;
-  let total = 0;
   (state.strategies || []).forEach((row) => {
     const value = shownPnl(row, live.marks);
-    total += value;
     document.querySelectorAll(`[data-pnl="${row.strategy}"]`).forEach((el) => {
       el.className = cls(value);
       el.textContent = money(value);
     });
   });
-  const paper = document.getElementById("paper-pnl");
-  if (paper) {
-    paper.className = "big " + cls(total);
-    paper.textContent = money(total);
-  }
-  const slot = document.getElementById("open-now");
+  const slot = document.getElementById("open-body");
   if (!slot) return;
   const trades = live.trades || [];
   if (!trades.length) {
-    slot.innerHTML = "";
+    slot.innerHTML = `<p class="tiny">No open trades.</p>`;
     return;
   }
   const labels = {};
   (state.strategies || []).forEach((row) => { labels[row.strategy] = row.label; });
-  slot.innerHTML = `<div class="card open"><h2>IN A TRADE NOW</h2><p class="sub">Marked at the current bid, once a second.</p>
-    <table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Live P&L</th></tr>
+  slot.innerHTML = `<table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Live P&L</th></tr>
     ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td>${esc(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
-    </table></div>`;
+    </table>`;
+}
+const START_BALANCE = 5000;
+const RANGE_DAYS = { "1M": 30, "3M": 90, "6M": 182, "1Y": 365, "ALL": null };
+let balanceRange = "ALL";
+function accountPnl(live) {
+  let total = 0;
+  (state.strategies || []).forEach((row) => { total += shownPnl(row, live && live.marks); });
+  return total;
+}
+function dollars(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  const body = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (n < 0 ? "−$" : "$") + body;
+}
+function drawBalance() {
+  if (!state) return;
+  const pnl = accountPnl(lastTick);
+  const balance = (state.starting_balance || START_BALANCE) + pnl;
+  const side = document.getElementById("paper-pnl");
+  if (side) {
+    side.className = "big";
+    side.textContent = dollars(balance);
+  }
+  const headline = document.getElementById("acct-balance");
+  const delta = document.getElementById("acct-pnl");
+  const svg = document.getElementById("acct-chart");
+  if (!headline || !svg) return;
+  headline.textContent = dollars(balance);
+  if (delta) {
+    delta.className = "bal-pnl " + cls(pnl);
+    delta.textContent = money(pnl);
+  }
+  const start = state.starting_balance || START_BALANCE;
+  const now = Date.now();
+  const days = RANGE_DAYS[balanceRange];
+  const cutoff = days == null ? null : now - days * 86400000;
+  const history = state.equity || [];
+  let anchor = start;
+  history.forEach((point) => {
+    if (cutoff != null && point[0] < cutoff) anchor = start + Number(point[1]);
+  });
+  const pts = [];
+  const visible = cutoff == null ? history : history.filter((point) => point[0] >= cutoff);
+  const firstT = visible.length ? visible[0][0] : (history.length ? history[0][0] : now);
+  pts.push({ t: cutoff == null ? firstT : Math.min(firstT, cutoff), y: cutoff == null ? start : anchor });
+  visible.forEach((point) => pts.push({ t: point[0], y: start + Number(point[1]) }));
+  const tip = pts[pts.length - 1].t >= now ? pts[pts.length - 1].t + 1 : now;
+  pts.push({ t: tip, y: balance });
+  document.querySelectorAll("#acct-ranges button").forEach((el) => {
+    el.classList.toggle("on", el.dataset.range === balanceRange);
+  });
+  const w = 560, h = 190, left = 52, right = 16, top = 16, bottom = 18;
+  const ys = pts.map((point) => point.y);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const pad = Math.max(25, (maxY - minY) * 0.18);
+  const lo = minY - pad, hi = maxY + pad || lo + 1;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+  const x = (t) => left + ((t - t0) / span) * (w - left - right);
+  const y = (v) => top + (1 - (v - lo) / (hi - lo)) * (h - top - bottom);
+  const line = pts.map((point, i) => (i ? "L" : "M") + x(point.t).toFixed(1) + " " + y(point.y).toFixed(1)).join(" ");
+  const area = `${line} L${x(t1).toFixed(1)} ${(h - bottom).toFixed(1)} L${x(t0).toFixed(1)} ${(h - bottom).toFixed(1)} Z`;
+  const up = balance >= start;
+  const color = up ? "#3dd68c" : "#ff5d73";
+  const last = pts[pts.length - 1];
+  const ticks = [hi, (hi + lo) / 2, lo].map((value) => {
+    const label = "$" + Math.round(value).toLocaleString("en-US");
+    return `<text x="4" y="${(y(value) + 4).toFixed(1)}" fill="#8b919e" font-size="11">${label}</text>`;
+  }).join("");
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="bal-fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${color}" stop-opacity="0.35"/>
+        <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    ${ticks}
+    <path d="${area}" fill="url(#bal-fill)"></path>
+    <path d="${line}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"></path>
+    <circle cx="${x(last.t).toFixed(1)}" cy="${y(last.y).toFixed(1)}" r="5" fill="${color}"></circle>`;
 }
 function paint() {
   paintNav();
@@ -476,6 +587,7 @@ function paint() {
   document.getElementById("main").innerHTML = state ? page(state) : `<div class="card"><p>Loading the paper book…</p></div>`;
   document.scrollingElement.scrollTop = y;
   if (lastTick) patchLive(lastTick);
+  balanceAt = 0;
 }
 let lastTick = null;
 let cursor = null;
@@ -496,6 +608,7 @@ async function tick() {
     } else {
       patchLive(live);
     }
+    maybeBalance();
   } catch (err) {
     const main = document.getElementById("main");
     if (!state) main.innerHTML = `<div class="card"><p>Could not load the paper book (${esc(err.message)}).</p></div>`;
@@ -503,7 +616,24 @@ async function tick() {
     ticking = false;
   }
 }
+let balanceAt = 0;
+function maybeBalance() {
+  const now = Date.now();
+  if (now - balanceAt < 5000) return;
+  balanceAt = now;
+  drawBalance();
+}
 document.body.addEventListener("click", (event) => {
+  const button = event.target.closest("#acct-ranges button");
+  if (button) {
+    balanceRange = button.dataset.range || "ALL";
+    document.querySelectorAll("#acct-ranges button").forEach((el) => {
+      el.classList.toggle("on", el === button);
+    });
+    balanceAt = 0;
+    maybeBalance();
+    return;
+  }
   const link = event.target.closest("a");
   if (!link || link.target || link.origin !== location.origin) return;
   if (!PAGES[link.pathname]) return;
