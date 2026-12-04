@@ -471,9 +471,9 @@ function patchLive(live) {
   }
   const spot = plain(live.spot);
   const chip = document.getElementById("spot-chip");
-  const price = document.getElementById("spot-price");
+  const spotNode = document.getElementById("spot-price");
   if (chip) chip.textContent = "BTC/USD  " + spot;
-  if (price) price.textContent = spot;
+  if (spotNode) spotNode.textContent = spot;
   const clock = document.getElementById("clock");
   if (clock) clock.textContent = (live.now || "MST").replace("T", " ").replace("-07:00", " MST");
   const age = document.getElementById("feed-age");
@@ -496,7 +496,7 @@ function patchLive(live) {
   const labels = {};
   (state.strategies || []).forEach((row) => { labels[row.strategy] = row.label; });
   slot.innerHTML = `<table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Live P&L</th></tr>
-    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td class="entry">${price(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
+    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td class="entry">${entryPrice(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
     </table>`;
 }
 const START_BALANCE = 5000;
@@ -507,7 +507,7 @@ function accountPnl(live) {
   (state.strategies || []).forEach((row) => { total += shownPnl(row, live && live.marks); });
   return total;
 }
-function price(value) {
+function entryPrice(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
   return n.toFixed(3);
@@ -592,8 +592,11 @@ function paint() {
   const page = PAGES[pathNow()] || overview;
   document.getElementById("main").innerHTML = state ? page(state) : `<div class="card"><p>Loading the paper book…</p></div>`;
   document.scrollingElement.scrollTop = y;
-  if (lastTick) patchLive(lastTick);
+  if (lastTick) {
+    try { patchLive(lastTick); } catch (err) { /* keep the chart up if one row fails */ }
+  }
   balanceAt = 0;
+  try { drawBalance(); } catch (err) { /* the next tick retries */ }
 }
 let lastTick = null;
 let cursor = null;
