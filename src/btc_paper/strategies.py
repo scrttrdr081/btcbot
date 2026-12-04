@@ -85,11 +85,14 @@ class GaziPosted:
 
     def __init__(self, stake: Decimal = POSTED_STAKE) -> None:
         self.stake = stake
+        self.min_edge = POSTED_MIN_EDGE
+        self.tte_lo = 90
+        self.tte_hi = 150
 
     def decide(self, view: MarketView) -> list[Intent]:
         if view.duration != "5m":
             return []
-        if not (90 <= view.tte_seconds <= 150):
+        if not (self.tte_lo <= view.tte_seconds <= self.tte_hi):
             return []
         if view.held("Up").size > 0 or view.held("Down").size > 0:
             return []
@@ -120,7 +123,7 @@ class GaziPosted:
             if size < view.min_size:
                 continue
             edge = _edge(prob, ask, size, view)
-            if edge < POSTED_MIN_EDGE:
+            if edge < self.min_edge:
                 continue
             cap = min(POSTED_MAX_PRICE, ask + view.tick)
             candidates.append(
@@ -140,6 +143,35 @@ class GaziPosted:
             return []
         candidates.sort(key=lambda item: item.edge or Decimal("0"), reverse=True)
         return [candidates[0]]
+
+
+class GaziPostedWide(GaziPosted):
+    """Posted rules, with a wider clock. Same stake and share math."""
+
+    name = "gazi_posted_wide"
+    label = "Posted rules wide"
+    version = "1"
+    blurb = "Posted rules on 5-minute markets from 60 to 210 seconds left. Same $15 stake and 5-cent edge."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = POSTED_STAKE) -> None:
+        super().__init__(stake)
+        self.tte_lo = 60
+        self.tte_hi = 210
+
+
+class GaziPostedEdge(GaziPosted):
+    """Posted rules, with a 3-cent edge instead of 5. Same clock and stake."""
+
+    name = "gazi_posted_edge"
+    label = "Posted rules edge"
+    version = "1"
+    blurb = "Posted rules, same two-minute clock, but the model only has to beat the ask by 3 cents."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = POSTED_STAKE) -> None:
+        super().__init__(stake)
+        self.min_edge = Decimal("0.03")
 
 
 class GaziWallet:
@@ -232,6 +264,16 @@ def _fair_value_optimized(stake: Decimal, data_dir: Path | None):
     return FairValueOptimized(stake, data_dir)
 
 
+def _fair_value_optimized_edge(stake: Decimal, data_dir: Path | None):
+    from btc_paper.fair_opt import FairValueOptimizedEdge
+    return FairValueOptimizedEdge(stake, data_dir)
+
+
+def _fair_value_optimized_open(stake: Decimal, data_dir: Path | None):
+    from btc_paper.fair_opt import FairValueOptimizedOpen
+    return FairValueOptimizedOpen(stake, data_dir)
+
+
 def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None) -> list:
     from btc_paper.strategies_phase2 import (
         CrossWindow,
@@ -244,25 +286,46 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
         Optimal215mMakerDown,
         FairValue15m,
         FairValue5m,
+        FairValue5mEdge04,
+        FairValue5mEdge03,
         FairValueBook,
         FairValueMid,
         FairValueLastCall,
+        FairValueLastCallWide,
+        FairValueLastCallEdge03,
         LateMomentum,
         LateMomentum15m,
         LateMomentumWide,
+        LateMomentumOpen,
+        LateMomentum15mWide,
+        LateMomentum15mOpen,
         Moonshot,
         MakerQuote,
         MakerQuote15m,
         PairArb,
+        PairArbLoose,
+        PairArbLooser,
         PairArb15m,
+        PairArb15mLoose,
+        PairArb15mLooser,
+        CrossWindowGap04,
+        CrossWindowEarly,
         ReversalParams,
         ReversalScalp,
+        ReversalScalpWide,
+        ReversalScalpEasy,
+        Research5mUpWide,
+        Research5mUpEarly,
     )
 
     from btc_paper.experiments import evolved_strategies
 
     return [
         ReversalScalp(ReversalParams.load(data_dir)),
+        ReversalScalpWide(),
+        ReversalScalpEasy(),
+        Research5mUpWide(stake),
+        Research5mUpEarly(stake),
         FairValue(stake),
         FairValueFloor30(stake),
         FairValueSides(stake),
@@ -271,21 +334,38 @@ def build_strategies(stake: Decimal = POSTED_STAKE, data_dir: Path | None = None
         Optimal2NearStrike(stake),
         Optimal215mMakerDown(),
         _fair_value_optimized(stake, data_dir),
+        _fair_value_optimized_edge(stake, data_dir),
+        _fair_value_optimized_open(stake, data_dir),
         FairValue15m(stake),
         FairValue5m(stake),
+        FairValue5mEdge04(stake),
+        FairValue5mEdge03(stake),
         FairValueBook(stake),
         FairValueMid(stake),
         FairValueLastCall(stake),
+        FairValueLastCallWide(stake),
+        FairValueLastCallEdge03(stake),
         Moonshot(data_dir),
         LateMomentum(stake),
         LateMomentum15m(stake),
         LateMomentumWide(stake),
+        LateMomentumOpen(stake),
+        LateMomentum15mWide(stake),
+        LateMomentum15mOpen(stake),
         CrossWindow(stake),
+        CrossWindowGap04(stake),
+        CrossWindowEarly(stake),
         PairArb(),
+        PairArbLoose(),
+        PairArbLooser(),
         PairArb15m(),
+        PairArb15mLoose(),
+        PairArb15mLooser(),
         MakerQuote(),
         MakerQuote15m(),
         GaziPosted(stake=stake),
+        GaziPostedWide(stake=stake),
+        GaziPostedEdge(stake=stake),
         GaziWallet(),
         DoNothing(),
         *evolved_strategies(),

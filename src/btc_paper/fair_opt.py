@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -341,3 +341,45 @@ class FairValueOptimized:
             if best is None or (intent.edge or 0) > (best.edge or 0):
                 best = intent
         return [] if best is None else [best]
+
+
+class FairValueOptimizedEdge(FairValueOptimized):
+    """Same optimized gates, but the minimum edge is 2 cents and the 10-cent cap is 20."""
+
+    name = "fair_value_optimized_edge"
+    label = "Fair value optimized edge"
+    version = "1"
+    blurb = "Fair value optimized, with the edge band widened to 2–20 cents. Same stake and share math."
+    thesis = blurb
+
+    def current_profile(self) -> OptProfile:
+        rules = super().current_profile()
+        return replace(
+            rules,
+            min_edge=min(rules.min_edge, Decimal("0.02")),
+            max_edge=max(rules.max_edge, Decimal("0.20")),
+        )
+
+
+class FairValueOptimizedOpen(FairValueOptimized):
+    """Optimized model with the blocked sides removed and the clock opened to 20 seconds."""
+
+    name = "fair_value_optimized_open"
+    label = "Fair value optimized open"
+    version = "1"
+    blurb = (
+        "Fair value optimized, edge 2–20 cents, no blocked side, and either "
+        "window can be entered with 20 seconds left. Same stake and share math."
+    )
+    thesis = blurb
+
+    def current_profile(self) -> OptProfile:
+        rules = super().current_profile()
+        return replace(
+            rules,
+            min_edge=min(rules.min_edge, Decimal("0.02")),
+            max_edge=max(rules.max_edge, Decimal("0.20")),
+            min_tte_5m=min(rules.min_tte_5m, 20.0),
+            min_tte_15m=min(rules.min_tte_15m, 20.0),
+            blocked=(),
+        )

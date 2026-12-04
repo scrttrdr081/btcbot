@@ -678,6 +678,7 @@ class CrossWindow:
     blurb = "Buy the 15-minute side when the 5-minute mid has moved at least 8 cents past its ask."
     thesis = blurb
     gap = Decimal("0.08")
+    min_tte = 30
 
     def __init__(self, stake: Decimal = Decimal("15")) -> None:
         self.stake = stake
@@ -685,7 +686,7 @@ class CrossWindow:
     def decide(self, view: MarketView) -> list[Intent]:
         if view.duration != "15m" or view.sibling_up_mid is None:
             return []
-        if view.held("Up").size or view.held("Down").size or view.tte_seconds < 30:
+        if view.held("Up").size or view.held("Down").size or view.tte_seconds < self.min_tte:
             return []
         spot = _spot(view)
         if spot is None or view.price_to_beat is None:
@@ -1068,3 +1069,254 @@ class Moonshot:
             ),
             action="sell",
         )]
+
+
+class FairValue5mEdge04(FairValue):
+    """5-minute fair value at the original 4-cent edge, not the 6-cent hurdle."""
+
+    name = "fair_value_5m_edge04"
+    label = "Fair value 5m edge 4"
+    version = "1"
+    min_edge = Decimal("0.04")
+    blurb = "Fair value on 5-minute markets only, at a 4-cent edge instead of 6. Same stake."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "5m":
+            return []
+        return _retag(super().decide(view), "5m-edge04 ")
+
+
+class FairValue5mEdge03(FairValue):
+    """5-minute fair value at a 3-cent edge."""
+
+    name = "fair_value_5m_edge03"
+    label = "Fair value 5m edge 3"
+    version = "1"
+    min_edge = Decimal("0.03")
+    blurb = "Fair value on 5-minute markets only, at a 3-cent edge. Same stake and share math."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.duration != "5m":
+            return []
+        return _retag(super().decide(view), "5m-edge03 ")
+
+
+class FairValueLastCallWide(FairValue):
+    """Last call with a longer clock: last 3 minutes of a 5m, last 8 of a 15m."""
+
+    name = "fair_value_last_call_wide"
+    label = "Fair value last call wide"
+    version = "1"
+    blurb = "Fair value's 4-cent buy in the last 3 minutes of a 5-minute market or the last 8 of a 15-minute."
+    thesis = blurb
+    _window = {"5m": 180.0, "15m": 480.0}
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        latest = self._window.get(view.duration)
+        if latest is None or view.tte_seconds > latest:
+            return []
+        return _retag(super().decide(view), "last-wide ")
+
+
+class FairValueLastCallEdge03(FairValueLastCall):
+    """Last call's original clock, with a 3-cent edge."""
+
+    name = "fair_value_last_call_edge03"
+    label = "Fair value last call edge 3"
+    version = "1"
+    min_edge = Decimal("0.03")
+    blurb = "Last call's clock, but the model only has to beat the ask by 3 cents."
+    thesis = blurb
+
+
+class LateMomentumOpen(LateMomentum):
+    """Late momentum from 20 to 180 seconds, with a 0.75 standard-deviation lead."""
+
+    name = "late_momentum_open"
+    label = "Late momentum open"
+    version = "1"
+    blurb = "Late momentum from 20 to 180 seconds left, needing only a 0.75 standard-deviation lead."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        super().__init__(stake)
+        self.tte_hi = 180.0
+        self.z_min = 0.75
+
+
+class LateMomentum15mWide(LateMomentum15m):
+    """15-minute late momentum out to 3 minutes, at a 1.0 standard-deviation lead."""
+
+    name = "late_momentum_15m_wide"
+    label = "Late momentum 15m wide"
+    version = "1"
+    blurb = "15-minute late momentum from 20 to 180 seconds, at a 1.0 standard-deviation lead."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        super().__init__(stake)
+        self.tte_hi = 180.0
+        self.z_min = 1.0
+
+
+class LateMomentum15mOpen(LateMomentum15m):
+    """15-minute late momentum out to 4 minutes, at a 0.75 standard-deviation lead."""
+
+    name = "late_momentum_15m_open"
+    label = "Late momentum 15m open"
+    version = "1"
+    blurb = "15-minute late momentum from 20 to 240 seconds, at a 0.75 standard-deviation lead."
+    thesis = blurb
+
+    def __init__(self, stake: Decimal = Decimal("15")) -> None:
+        super().__init__(stake)
+        self.tte_hi = 240.0
+        self.z_min = 0.75
+
+
+class CrossWindowGap04(CrossWindow):
+    """Cross-window lead of 4 cents instead of 8."""
+
+    name = "cross_window_gap04"
+    label = "5m leads 15m gap 4"
+    version = "1"
+    gap = Decimal("0.04")
+    blurb = "Buy the 15-minute side when the 5-minute mid is only 4 cents past its ask."
+    thesis = blurb
+
+
+class CrossWindowEarly(CrossWindow):
+    """A 5-cent lead, and the 15-minute market can be entered with 15 seconds left."""
+
+    name = "cross_window_early"
+    label = "5m leads 15m early"
+    version = "1"
+    gap = Decimal("0.05")
+    min_tte = 15
+    blurb = "A 5-cent lead from the 5-minute book, allowed until 15 seconds are left."
+    thesis = blurb
+
+
+class PairArbLoose(PairArb):
+    """Pair arb when the all-in cost is under $1.00, not 99 cents."""
+
+    name = "pair_arb_loose"
+    label = "Pair arb loose"
+    version = "1"
+    cap = Decimal("1.00")
+    blurb = "Buy both sides when asks plus fees are under $1.00. Same share count as pair arb."
+    thesis = blurb
+
+
+class PairArbLooser(PairArb):
+    """Pair arb when the all-in cost is under $1.02."""
+
+    name = "pair_arb_looser"
+    label = "Pair arb looser"
+    version = "1"
+    cap = Decimal("1.02")
+    blurb = "Buy both sides when asks plus fees are under $1.02. Same share count as pair arb."
+    thesis = blurb
+
+
+class PairArb15mLoose(PairArb15m):
+    """15-minute pair arb under $1.00."""
+
+    name = "pair_arb_15m_loose"
+    label = "Pair arb 15m loose"
+    version = "1"
+    cap = Decimal("1.00")
+    blurb = "15-minute pair arb when asks plus fees are under $1.00."
+    thesis = blurb
+
+
+class PairArb15mLooser(PairArb15m):
+    """15-minute pair arb under $1.02."""
+
+    name = "pair_arb_15m_looser"
+    label = "Pair arb 15m looser"
+    version = "1"
+    cap = Decimal("1.02")
+    blurb = "15-minute pair arb when asks plus fees are under $1.02."
+    thesis = blurb
+
+
+class ReversalScalpWide(ReversalScalp):
+    """Reversal scalp that may enter until 4 minutes into the window."""
+
+    name = "reversal_scalp_wide"
+    label = "Reversal scalp wide"
+    version = "1"
+    blurb = "Reversal scalp with the early window extended to 4 minutes. Same share count."
+    thesis = blurb
+
+    def __init__(self, params: ReversalParams | None = None) -> None:
+        base = params or ReversalParams.load()
+        super().__init__(replace(base, early_hi=max(base.early_hi, 240.0)))
+
+
+class ReversalScalpEasy(ReversalScalp):
+    """Reversal scalp with an easier stretch and a 3-minute window."""
+
+    name = "reversal_scalp_easy"
+    label = "Reversal scalp easy"
+    version = "1"
+    blurb = "Reversal scalp needing a 1.25 standard-deviation move, entered through 3 minutes. Same shares."
+    thesis = blurb
+
+    def __init__(self, params: ReversalParams | None = None) -> None:
+        base = params or ReversalParams.load()
+        super().__init__(replace(base, z_min=min(base.z_min, 1.25), early_hi=max(base.early_hi, 180.0)))
+
+
+class Research5mUpWide(FairValue):
+    """The quiet 5-minute Up research band, widened. Does not use the fair-value edge test."""
+
+    name = "research_5m_up_075_090_wide"
+    label = "Research 5m up wide"
+    version = "1"
+    status = "paper"
+    repeatable = False
+    blurb = "Buy 5-minute Up when the ask is 65–90 cents, from 20 seconds left. Same $15 share math as the research rule."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        return _research_up(view, Decimal("0.65"), Decimal("0.90"), "research-wide")
+
+
+class Research5mUpEarly(FairValue):
+    """5-minute Up a little cheaper than the original research band."""
+
+    name = "research_5m_up_075_090_early"
+    label = "Research 5m up early"
+    version = "1"
+    status = "paper"
+    repeatable = False
+    blurb = "Buy 5-minute Up when the ask is 70–92 cents, from 20 seconds left. Same $15 share math."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        return _research_up(view, Decimal("0.70"), Decimal("0.92"), "research-early")
+
+
+def _research_up(view: MarketView, lo: Decimal, hi: Decimal, tag: str) -> list[Intent]:
+    if view.duration != "5m" or view.tte_seconds < 20:
+        return []
+    if view.held("Up").size or view.held("Down").size:
+        return []
+    ask = view.up.ask
+    if ask is None or ask < lo or ask > hi or view.up.ask_size < view.min_size:
+        return []
+    shares = min((Decimal("15") / ask).to_integral_value(), view.up.ask_size)
+    if shares < view.min_size:
+        return []
+    return [Intent(
+        outcome="Up",
+        size=shares,
+        max_price=ask,
+        edge=None,
+        model_prob=None,
+        reason=f"{tag} 5m Up ask={ask} band={lo}-{hi}",
+    )]
