@@ -151,6 +151,7 @@ class TrackedMarket:
     down: SideBook = field(default_factory=lambda: SideBook((), ()))
     book_ms: int = 0
     book_open: bool = False
+    accepting_orders: bool = False
 
 
 @dataclass
@@ -343,6 +344,7 @@ class Collector:
             down=existing.down if existing else SideBook((), ()),
             book_ms=existing.book_ms if existing else 0,
             book_open=False,
+            accepting_orders=raw.get("acceptingOrders") is True,
         )
         self.markets[condition] = market
         # Gamma can leave acceptingOrders true after the window ends. The
@@ -358,28 +360,28 @@ class Collector:
         return condition if book_open else None
 
     def _drop_stale_book_tokens(self) -> None:
-        """Keep book requests to tokens Gamma just confirmed, minus any 404."""
-        current: dict[str, tuple[str, str]] = {}
+        """Keep book requests to tokens that are still allowed."""
         now = time.time()
+        current: dict[str, tuple[str, str]] = {}
         for condition in self._live_books:
             market = self.markets.get(condition)
-            if market is None or not market.book_open or market.closed or market.end_ts <= now:
+            if market is None:
                 continue
             for token, outcome in ((market.up_token, "Up"), (market.down_token, "Down")):
-                if token in self._book_gone:
-                    continue
-                current[token] = (condition, outcome)
+                if self._may_request_book(token, market, now):
+                    current[token] = (condition, outcome)
         self.by_token = current
         self._tokens = tuple(self.by_token)
 
-    def _token_active(self, token: str, now: float) -> bool:
+    def _may_request_book(self, token: str, market: TrackedMarket, now: float) -> bool:
+        """Open, still accepting orders, and the window has not ended. A 404 is permanent."""
         if token in self._book_gone:
             return False
-        found = self.by_token.get(token)
-        if not found:
+        if market.closed:
             return False
-        market = self.markets.get(found[0])
-        if market is None or not market.book_open or market.closed or market.end_ts <= now:
+        if not market.accepting_orders:
+            return False
+        if market.end_ts <= now:
             return False
         return True
 
@@ -396,26 +398,28 @@ class Collector:
         now = time.time()
         now_ms = int(now * 1000)
         tasks = []
-        for token in list(self.by_token):
-            if not self._token_active(token, now):
+        for token, (condition, _outcome) in list(self.by_token.items()):
+            market = self.markets.get(condition)
+            if market is None or not self._may_request_book(token, market, now):
                 self.by_token.pop(token, None)
                 continue
-            tasks.append(self._fetch_book(token, now_ms))
+            tasks.append(self._fetch_book(token, market.slug or "-", now_ms))
         self._tokens = tuple(self.by_token)
         if tasks:
             await asyncio.gather(*tasks)
         fresh = [m for m in self.markets.values() if now_ms - m.book_ms < 10_000]
         self.note("clob", "ok" if fresh else "stale", f"{len(fresh)} books under 10s")
 
-    def _book_slug(self, token: str) -> str:
-        found = self.by_token.get(token)
-        if not found:
-            return "-"
-        market = self.markets.get(found[0])
-        return market.slug if market and market.slug else "-"
+    def _drop_book_token(self, token: str, slug: str) -> None:
+        """Forget a token id forever. Later Gamma refreshes cannot put it back."""
+        self._book_gone.add(token)
+        self.by_token.pop(token, None)
+        self._tokens = tuple(self.by_token)
+        log.info("dropped book token slug=%s token_id=%s", slug or "-", token)
 
-    async def _fetch_book(self, token: str, now_ms: int) -> None:
-        slug = self._book_slug(token)
+    async def _fetch_book(self, token: str, slug: str, now_ms: int) -> None:
+        if token in self._book_gone:
+            return
         try:
             response = await self._client.get(
                 f"{self.settings.clob_http_url}/book", params={"token_id": token}
@@ -424,10 +428,7 @@ class Collector:
             log.info("book request failed token_id=%s slug=%s error=%s", token, slug, exc)
             return
         if response.status_code == 404:
-            self._book_gone.add(token)
-            self.by_token.pop(token, None)
-            self._tokens = tuple(self.by_token)
-            log.info("book request failed status=404 token_id=%s slug=%s", token, slug)
+            self._drop_book_token(token, slug)
             return
         if response.status_code != 200:
             log.info(

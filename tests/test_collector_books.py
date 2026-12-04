@@ -74,7 +74,7 @@ def test_a_404_drops_the_token_and_logs_the_slug(caplog):
 
     collector._client = Client()
     with caplog.at_level(logging.INFO):
-        asyncio.run(collector._fetch_book("555", 1_000))
+        asyncio.run(collector._fetch_book("555", "btc-updown-5m-100", 1_000))
     assert "555" not in collector.by_token
     assert "666" in collector.by_token
     assert "token_id=555" in caplog.text
