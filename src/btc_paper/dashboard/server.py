@@ -517,8 +517,12 @@ def create_app(db: Database | None = None) -> FastAPI:
         return HTMLResponse(_login_page("Wrong password."), status_code=401)
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/overview", response_class=HTMLResponse)
     @app.get("/dashboard", response_class=HTMLResponse)
     @app.get("/strategies", response_class=HTMLResponse)
+    @app.get("/expectancy", response_class=HTMLResponse)
+    @app.get("/timing", response_class=HTMLResponse)
+    @app.get("/iterations", response_class=HTMLResponse)
     @app.get("/s/{name}", response_class=HTMLResponse)
     @app.get("/approvals", response_class=HTMLResponse)
     @app.get("/research", response_class=HTMLResponse)
@@ -530,22 +534,77 @@ def create_app(db: Database | None = None) -> FastAPI:
             return _app_html(token)
         return HTML
 
+    board_cache: dict = {"cursor": None, "run": None, "body": None}
+    desk_cache: dict = {"cursor": None, "run": None, "body": None}
+    rank_cache: dict = {"cursor": None, "run": None, "rows": None, "equity": None}
+
+    def _cursor(run: str) -> str:
+        from btc_paper.dashboard.board import settlement_cursor
+
+        return settlement_cursor(database, run)
+
+    def _ranked(run: str) -> list[dict]:
+        cursor = _cursor(run)
+        if rank_cache["cursor"] != cursor or rank_cache["run"] != run or rank_cache["rows"] is None:
+            rank_cache["rows"] = _leaderboard(database, run)
+            rank_cache["equity"] = _equity(database, run)
+            rank_cache["cursor"] = cursor
+            rank_cache["run"] = run
+        return rank_cache["rows"]
+
+    @app.get("/api/board")
+    def board(run: str = "live") -> JSONResponse:
+        """Rankings, expectancy, timing, and iterations. Rebuilt only after a settle."""
+        from btc_paper.dashboard.board import build_board
+
+        cursor = _cursor(run)
+        if board_cache["cursor"] != cursor or board_cache["run"] != run or board_cache["body"] is None:
+            body = build_board(database, run)
+            body["cursor"] = cursor
+            board_cache["cursor"] = cursor
+            board_cache["run"] = run
+            board_cache["body"] = body
+        return JSONResponse(board_cache["body"])
+
+    @app.get("/api/tick")
+    def tick(run: str = "live") -> JSONResponse:
+        """Spot, open marks, and the settlement watermark. This is the one-second call."""
+        from btc_paper.dashboard.board import live_tick
+
+        return JSONResponse(live_tick(database, run))
+
     @app.get("/api/desk")
     def desk(run: str = "live") -> JSONResponse:
-        return JSONResponse(build_payload(database, run))
+        cursor = _cursor(run)
+        if desk_cache["cursor"] != cursor or desk_cache["run"] != run or desk_cache["body"] is None:
+            desk_cache["body"] = build_payload(database, run)
+            desk_cache["cursor"] = cursor
+            desk_cache["run"] = run
+        return JSONResponse(desk_cache["body"])
 
     @app.get("/api/live")
     def live_marks(run: str = "live") -> JSONResponse:
-        """Open-trade marks and the live P&L of each model that is in one of them."""
-        trades = _open_trades(database, run)
-        rows = [row for row in _leaderboard(database, run) if row["status"] != "retired"]
-        trading = {trade["strategy"] for trade in trades}
-        models = [
-            {"strategy": row["strategy"], "live_pnl": row["live_pnl"]}
-            for row in rows
-            if row["strategy"] in trading
-        ]
-        account = sum((Decimal(row["live_pnl"] or "0") for row in rows), Decimal("0"))
+        """Open marks only. Settled totals come from the cached rank, not a fresh scan."""
+        from btc_paper.dashboard.board import live_tick
+
+        fresh = live_tick(database, run)
+        trading = {trade["strategy"] for trade in fresh["trades"]}
+        models = []
+        account = Decimal("0")
+        for row in _ranked(run):
+            if row["status"] == "retired":
+                continue
+            mark = Decimal(str(fresh["marks"].get(row["strategy"], "0")))
+            live = Decimal(row["total_pnl"] or "0") + mark
+            account += live
+            if row["strategy"] in trading:
+                models.append({"strategy": row["strategy"], "live_pnl": format(live, "f")})
+        trades = []
+        for trade in fresh["trades"]:
+            copied = dict(trade)
+            if copied["live_pnl"] is not None:
+                copied["live_pnl"] = format(Decimal(str(copied["live_pnl"])), "f")
+            trades.append(copied)
         return JSONResponse({
             "trades": trades,
             "models": models,
@@ -554,11 +613,14 @@ def create_app(db: Database | None = None) -> FastAPI:
 
     @app.get("/api/leaderboard")
     def leaderboard(run: str = "live") -> JSONResponse:
-        rows = [row for row in _leaderboard(database, run) if row["status"] != "retired"]
+        from btc_paper.dashboard.board import live_tick
+
+        fresh = live_tick(database, run)
+        rows = [row for row in _ranked(run) if row["status"] != "retired"]
         return JSONResponse({
             "rows": rows,
-            "trades": _open_trades(database, run),
-            "equity": _equity(database, run),
+            "trades": fresh["trades"],
+            "equity": rank_cache["equity"],
             "live_trading": False,
         })
 
