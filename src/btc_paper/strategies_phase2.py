@@ -237,6 +237,9 @@ class FairValue:
     blurb = "Buy when the model beats the ask by 4 cents, and skip a side the book has already marked dead."
     thesis = blurb
     min_edge = Decimal("0.04")
+    min_ask = Decimal("0.15")
+    max_ask = Decimal("0.90")
+    dead_other = Decimal("0.90")
 
     def __init__(self, stake: Decimal = Decimal("15")) -> None:
         self.stake = stake
@@ -254,9 +257,9 @@ class FairValue:
             # A 2-cent ask against a 99-cent other side is the book saying this
             # side is already dead. The exchange-spot model has been wrong there
             # and the resulting share count is huge. Leave those quotes alone.
-            if ask is None or ask > Decimal("0.90") or ask < Decimal("0.15"):
+            if ask is None or ask > self.max_ask or ask < self.min_ask:
                 continue
-            if other.ask is not None and other.ask >= Decimal("0.90"):
+            if other.ask is not None and other.ask >= self.dead_other:
                 continue
             if book.ask_size < view.min_size:
                 continue
@@ -368,10 +371,19 @@ def _gap(view: MarketView) -> Decimal | None:
     return (view.spot - view.price_to_beat) / view.price_to_beat
 
 
-def _sized_buy(view: MarketView, outcome: str, book, prob: float, stake: Decimal, tag: str) -> Intent | None:
-    """A fair-value buy inside the 30–60 cent band, or nothing."""
+def _sized_buy(
+    view: MarketView,
+    outcome: str,
+    book,
+    prob: float,
+    stake: Decimal,
+    tag: str,
+    edge_min: Decimal = Decimal("0.04"),
+    ask_hi: Decimal = _ASK_HI,
+) -> Intent | None:
+    """A fair-value buy inside the price band, or nothing."""
     ask = book.ask
-    if ask is None or ask < _ASK_LO or ask > _ASK_HI:
+    if ask is None or ask < _ASK_LO or ask > ask_hi:
         return None
     if book.ask_size < view.min_size:
         return None
@@ -380,12 +392,12 @@ def _sized_buy(view: MarketView, outcome: str, book, prob: float, stake: Decimal
         return None
     fee = taker_fee(shares, ask, view.fee_rate, view.fee_exponent) / shares
     edge = Decimal(f"{prob:.6f}") - ask - fee
-    if edge < Decimal("0.04"):
+    if edge < edge_min:
         return None
     return Intent(
         outcome=outcome,
         size=shares,
-        max_price=min(ask + view.tick, _ASK_HI),
+        max_price=min(ask + view.tick, ask_hi),
         edge=edge,
         model_prob=prob,
         reason=f"{tag} {outcome} p={prob:.2f} ask={ask} edge={edge:.3f} tte={view.tte_seconds:.0f}s",
@@ -407,6 +419,8 @@ class Optimal215mDown(FairValue):
         "and spot within 15bp of the strike. Holds to the close."
     )
     thesis = blurb
+    edge_min = Decimal("0.04")
+    ask_hi = _ASK_HI
 
     def decide(self, view: MarketView) -> list[Intent]:
         if view.duration != "15m" or view.tte_seconds < 20:
@@ -419,7 +433,10 @@ class Optimal215mDown(FairValue):
         prob_up = _prob(view)
         if prob_up is None:
             return []
-        intent = _sized_buy(view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-15m-down")
+        intent = _sized_buy(
+            view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-15m-down",
+            self.edge_min, self.ask_hi,
+        )
         return [] if intent is None else [intent]
 
 
@@ -439,6 +456,8 @@ class Optimal2NearStrike(FairValue):
         "or 5-minute Up when spot is below it by less than 5bp. Ask 30–60 cents."
     )
     thesis = blurb
+    edge_min = Decimal("0.04")
+    ask_hi = _ASK_HI
 
     def decide(self, view: MarketView) -> list[Intent]:
         if view.tte_seconds < 20 or view.held("Up").size or view.held("Down").size:
@@ -450,9 +469,15 @@ class Optimal2NearStrike(FairValue):
         if prob_up is None:
             return []
         if view.duration == "15m" and Decimal("0") < gap <= _NEAR:
-            intent = _sized_buy(view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-near-strike")
+            intent = _sized_buy(
+                view, "Down", view.down, 1 - prob_up, self.stake, "optimal2-near-strike",
+                self.edge_min, self.ask_hi,
+            )
         elif view.duration == "5m" and -_NEAR <= gap < Decimal("0"):
-            intent = _sized_buy(view, "Up", view.up, prob_up, self.stake, "optimal2-near-strike")
+            intent = _sized_buy(
+                view, "Up", view.up, prob_up, self.stake, "optimal2-near-strike",
+                self.edge_min, self.ask_hi,
+            )
         else:
             return []
         return [] if intent is None else [intent]
@@ -476,7 +501,7 @@ class FairValueLastCall(FairValue):
     name = "fair_value_last_call"
     label = "Fair value last call"
     version = "1"
-    status = "paper"
+    status = "candidate"
     repeatable = False
     blurb = (
         "Fair value's 4-cent buy, only in the last 2 minutes of a 5-minute "
@@ -794,6 +819,8 @@ class MakerQuote:
     repeatable = True
     blurb = "Rest behind the touch. Fill only if the bid trades through. No rebate credited."
     shares = Decimal("5")
+    fair_gap = Decimal("0.02")
+    spread_ticks = 2
 
     @property
     def thesis(self) -> str:
@@ -809,12 +836,12 @@ class MakerQuote:
         for outcome, fair, book in (("Up", Decimal(f"{prob:.4f}"), view.up), ("Down", Decimal(f"{1-prob:.4f}"), view.down)):
             if book.bid is None or book.ask is None:
                 continue
-            if book.ask - book.bid < view.tick * 2:
+            if book.ask - book.bid < view.tick * self.spread_ticks:
                 continue
             price = book.bid
             if price >= book.ask:
                 continue
-            if fair < price + Decimal("0.02"):
+            if fair < price + self.fair_gap:
                 continue
             if price < Decimal("0.02") or price > Decimal("0.95"):
                 continue
@@ -858,6 +885,10 @@ class Optimal215mMakerDown(MakerQuote):
         "at least 2 cents above it. Fill only if the bid trades through."
     )
     thesis = blurb
+    ask_lo = _ASK_LO
+    ask_hi = _ASK_HI
+    fair_gap = Decimal("0.02")
+    spread_ticks = 2
 
     def decide(self, view: MarketView) -> list[Intent]:
         if view.duration != "15m" or view.tte_seconds < 25:
@@ -868,13 +899,13 @@ class Optimal215mMakerDown(MakerQuote):
         book = view.down
         if prob is None or book.bid is None or book.ask is None:
             return []
-        if book.ask - book.bid < view.tick * 2:
+        if book.ask - book.bid < view.tick * self.spread_ticks:
             return []
         price = book.bid
-        if price < _ASK_LO or price > _ASK_HI or price >= book.ask:
+        if price < self.ask_lo or price > self.ask_hi or price >= book.ask:
             return []
         fair = Decimal(f"{1 - prob:.4f}")
-        if fair < price + Decimal("0.02"):
+        if fair < price + self.fair_gap:
             return []
         return [Intent(
             outcome="Down",
@@ -1320,3 +1351,125 @@ def _research_up(view: MarketView, lo: Decimal, hi: Decimal, tag: str) -> list[I
         model_prob=None,
         reason=f"{tag} 5m Up ask={ask} band={lo}-{hi}",
     )]
+
+
+class FairValueLoose(FairValue):
+    """Fair value at a 2-cent edge, asks allowed up to 95 cents."""
+
+    name = "fair_value_loose"
+    label = "Fair value loose"
+    version = "1"
+    min_edge = Decimal("0.02")
+    max_ask = Decimal("0.95")
+    blurb = "Fair value with a 2-cent edge and asks up to 95 cents. Same stake. No buy under 30 cents."
+    thesis = blurb
+
+
+class FairValue15mLoose(FairValue15m):
+    """15-minute fair value at a 2-cent edge, asks up to 95 cents."""
+
+    name = "fair_value_15m_loose"
+    label = "Fair value 15m loose"
+    version = "1"
+    min_edge = Decimal("0.02")
+    max_ask = Decimal("0.95")
+    blurb = "15-minute fair value, 2-cent edge, asks up to 95 cents. Same stake."
+    thesis = blurb
+
+
+class FairValueBookLoose(FairValueBook):
+    """Fair value book gate, with a 2-cent edge and asks up to 95 cents."""
+
+    name = "fair_value_book_loose"
+    label = "Fair value book loose"
+    version = "1"
+    min_edge = Decimal("0.02")
+    max_ask = Decimal("0.95")
+    blurb = "Fair value book, 2-cent edge, asks up to 95 cents. The $25 depth check stays."
+    thesis = blurb
+
+
+class FairValueMidLoose(FairValueMid):
+    """A wider middle of the window and a 2-cent edge."""
+
+    name = "fair_value_mid_loose"
+    label = "Fair value mid loose"
+    version = "1"
+    min_edge = Decimal("0.02")
+    max_ask = Decimal("0.95")
+    blurb = "Fair value from 30 seconds to 4 minutes left on a 5-minute market, or 1–12 minutes on a 15-minute. Edge 2 cents."
+    thesis = blurb
+    _window = {"5m": (30.0, 240.0), "15m": (60.0, 720.0)}
+
+
+class FairValueSidesLoose(FairValueSides):
+    """The two winning sides, at a 2-cent edge and asks up to 95 cents."""
+
+    name = "fair_value_sides_loose"
+    label = "Fair value sides loose"
+    version = "1"
+    min_edge = Decimal("0.02")
+    max_ask = Decimal("0.95")
+    blurb = "15-minute Down and 5-minute Up, 2-cent edge, asks up to 95 cents."
+    thesis = blurb
+
+
+class MakerQuoteLoose(MakerQuote):
+    """Maker quote when fair value is 1 cent above the bid, on a 1-tick spread."""
+
+    name = "maker_quote_loose"
+    label = "Maker quote loose"
+    version = "1"
+    fair_gap = Decimal("0.01")
+    spread_ticks = 1
+    blurb = "Maker quote with a 1-cent fair gap and a 1-tick spread. Still 5 shares."
+    thesis = blurb
+
+
+class MakerQuote15mLoose(MakerQuote15m):
+    """15-minute maker quote with the looser gap."""
+
+    name = "maker_quote_15m_loose"
+    label = "Maker quote 15m loose"
+    version = "1"
+    fair_gap = Decimal("0.01")
+    spread_ticks = 1
+    blurb = "15-minute maker quote, 1-cent fair gap, 1-tick spread. Still 5 shares."
+    thesis = blurb
+
+
+class Optimal215mDownLoose(Optimal215mDown):
+    """15-minute Down with a 2-cent edge and asks from 30 to 75 cents."""
+
+    name = "optimal2-15m-down-loose"
+    label = "Optimal2 15m down loose"
+    version = "1"
+    edge_min = Decimal("0.02")
+    ask_hi = Decimal("0.75")
+    blurb = "15-minute Down, ask 30–75 cents, 2-cent edge, spot still within 15bp. Same stake."
+    thesis = blurb
+
+
+class Optimal2NearStrikeLoose(Optimal2NearStrike):
+    """Near-strike fade with a 2-cent edge and asks up to 75 cents."""
+
+    name = "optimal2-near-strike-loose"
+    label = "Optimal2 near strike loose"
+    version = "1"
+    edge_min = Decimal("0.02")
+    ask_hi = Decimal("0.75")
+    blurb = "Near-strike fade, ask 30–75 cents, 2-cent edge. Same stake."
+    thesis = blurb
+
+
+class Optimal215mMakerDownLoose(Optimal215mMakerDown):
+    """15-minute Down maker bid up to 75 cents, with a 1-cent fair gap."""
+
+    name = "optimal2-15m-maker-down-loose"
+    label = "Optimal2 15m maker down loose"
+    version = "1"
+    ask_hi = Decimal("0.75")
+    fair_gap = Decimal("0.01")
+    spread_ticks = 1
+    blurb = "15-minute Down maker bid from 30–75 cents, fair value 1 cent above the bid. Still 5 shares."
+    thesis = blurb

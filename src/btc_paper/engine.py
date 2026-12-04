@@ -11,6 +11,36 @@ from btc_paper.fills import maker_bid_traded_through, simulate_buy, simulate_sel
 from btc_paper.roles.approver import Approver
 from btc_paper.types import Holding, Intent, MarketView, SideBook
 
+# Sub-30 cent buys lost about $306 on 90 legs. These names are the exception:
+# maker_quote is +$0.80 on 12 settles, maker_quote_15m is +$9.40 on 5,
+# pair_arb is +$1.52 on 9, and reversal only buys the 5–10 cent band
+# (2 settles, +$0.09). Blocking that band would delete the scalp.
+CHEAP_OK = frozenset({
+    "maker_quote",
+    "maker_quote_15m",
+    "pair_arb",
+    "pair_arb_15m",
+    "pair_arb_loose",
+    "pair_arb_looser",
+    "pair_arb_15m_loose",
+    "pair_arb_15m_looser",
+    "reversal_scalp",
+    "reversal_scalp_wide",
+    "reversal_scalp_easy",
+})
+CHEAP_FLOOR = Decimal("0.30")
+
+
+def cheap_buy_blocked(strategy_name: str, view: MarketView, intent: Intent) -> bool:
+    """True when a buy is under 30 cents and this strategy has no profitable record there."""
+    if intent.action != "buy" or strategy_name in CHEAP_OK:
+        return False
+    book = view.up if intent.outcome == "Up" else view.down
+    price = book.bid if intent.style == "maker" else book.ask
+    if price is None:
+        price = intent.max_price
+    return price < CHEAP_FLOOR
+
 
 def make_view(
     market: TrackedMarket,
@@ -207,6 +237,8 @@ class PaperSession:
                     self.latched.add(key)
                 return
         for intent in intents:
+            if cheap_buy_blocked(strategy_name, view, intent):
+                continue
             if intent.style == "maker":
                 self._rest_maker(view, strategy_name, intent, now_ms, version)
                 continue
