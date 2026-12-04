@@ -13,6 +13,7 @@ import time
 from collections import defaultdict
 from decimal import Decimal
 
+from btc_paper.briefs import paragraph
 from btc_paper.config import Settings
 from btc_paper.db import Database
 from btc_paper.metrics import combine_positions, mean_pnl_interval, wilson_interval
@@ -90,6 +91,7 @@ def scorecard(db: Database, run_id: str = "live") -> dict:
     return {
         "run_id": run_id,
         "rows": rows,
+        "brief": paragraph(rows),
         "min_pause": MIN_PAUSE,
         "min_focus": MIN_FOCUS,
         "min_proven": MIN_PROVEN,
@@ -110,10 +112,10 @@ def main() -> None:
             if budget_open(db, "review", now_ms) and settlements_changed(db, "review"):
                 card = scorecard(db)
                 db.add_scorecard(now_ms, card)
+                db.add_research(now_ms, "review", "State", card["brief"])
                 consume_budget(db, "review", now_ms)
                 mark_settlements(db, "review", now_ms)
-                for row in card["rows"]:
-                    log.info("%s %s n=%s %s", row["strategy"], row["verdict"], row["trades"], row["suggestion"])
+                log.info("%s", card["brief"])
         except Exception:
             log.exception("scorecard failed")
         time.sleep(600)

@@ -12,9 +12,10 @@ from __future__ import annotations
 import logging
 import time
 
+from btc_paper.briefs import paragraph, rank_lines
 from btc_paper.config import Settings
 from btc_paper.db import Database
-from btc_paper.experiments import evolved_strategies, replay_rule
+from btc_paper.experiments import evolved_strategies
 from btc_paper.registry import sync_registry
 from btc_paper.roles.reviewer import scorecard
 
@@ -46,14 +47,14 @@ def wallet_hint(db: Database) -> str:
     )
 
 
-def retire_losers(db: Database, now_ms: int) -> list[str]:
+def retire_losers(db: Database, now_ms: int, rows: list[dict] | None = None) -> list[str]:
     """Pause a paper rule whose expectancy is negative after 100 settled markets.
 
     This does not retire it. A retired row cannot come back. Nothing here is
     paused before 100 settled markets, and nothing is sized up.
     """
     notes = []
-    for row in scorecard(db)["rows"]:
+    for row in (rows if rows is not None else scorecard(db)["rows"]):
         if row["verdict"] != "pause" or row["status"] != "paper" or row["strategy"] == "do_nothing":
             continue
         note = f"Paused. {row['suggestion']}"
@@ -75,13 +76,13 @@ def demote_unproven(db: Database, replays: list[tuple], now_ms: int) -> list[str
     return notes
 
 
-def promote(db: Database, replays: list[tuple], now_ms: int) -> list[str]:
+def promote(db: Database, replays: list[tuple], now_ms: int, rows: list[dict] | None = None) -> list[str]:
     """Size a rule onto paper only after 150 settled markets clear the bar.
 
     The full sample and the most recent 50 both have to be profitable per
     market. A replay on stored books is not enough.
     """
-    card = {row["strategy"]: row for row in scorecard(db)["rows"]}
+    card = {row["strategy"]: row for row in (rows if rows is not None else scorecard(db)["rows"])}
     paper = db.paper_names()
     notes = []
     for strategy, _report in replays:
@@ -99,17 +100,18 @@ def promote(db: Database, replays: list[tuple], now_ms: int) -> list[str]:
 
 
 def evolve_once(db: Database) -> list[str]:
+    """Promote from the scorecard only. Do not replay every book into the note."""
     now_ms = int(time.time() * 1000)
     queue = evolved_strategies()
     sync_registry(db, queue, "evolver")
-    notes = [wallet_hint(db)]
-    notes.extend(retire_losers(db, now_ms))
-    replays = [(strategy, replay_rule(db, strategy)) for strategy in queue]
+    card = scorecard(db)
+    notes = [paragraph(card["rows"]), "Rank: " + " | ".join(rank_lines(card["rows"]))]
+    notes.extend(retire_losers(db, now_ms, card["rows"]))
+    replays = [(strategy, {}) for strategy in queue]
     notes.extend(demote_unproven(db, replays, now_ms))
-    for _strategy, report in replays:
-        notes.append(report["verdict"])
-    notes.extend(promote(db, replays, now_ms))
+    notes.extend(promote(db, replays, now_ms, card["rows"]))
     from btc_paper.research_setups import try_proposals
+
     notes.extend(try_proposals(db, now_ms))
     return notes
 

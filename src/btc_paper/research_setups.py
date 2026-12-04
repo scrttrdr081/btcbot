@@ -148,9 +148,12 @@ def try_proposals(db: Database, now_ms: int) -> list[str]:
         # A replay is not a promotion. Paper starts only after 150 live settles.
         confirmed = False
         status = "rejected" if report["pnl"] <= 0 else "waiting"
+        trades = report["trades"]
+        exp = "n/a" if not trades else f"{report['pnl'] / trades:+.3f}"
+        short = f"{row['name']} {status} n={trades} exp={exp}"
         db.conn.execute(
             "UPDATE research_proposals SET status=?, note=? WHERE name=?",
-            (status, report["verdict"], row["name"]),
+            (status, short, row["name"]),
         )
         if confirmed:
             db.upsert_strategy(
@@ -160,11 +163,11 @@ def try_proposals(db: Database, now_ms: int) -> list[str]:
                 thesis=rule.thesis,
                 params_json="{}",
                 now_ms=now_ms,
-                note=report["verdict"],
+                note=short,
             )
-            notes.append(f"Papered {row['name']}. {report['verdict']}")
+            notes.append(f"Papered {short}")
         else:
-            notes.append(f"Researcher finding {row['name']} was not confirmed. {report['verdict']}")
+            notes.append(short)
     if rows:
         db.conn.commit()
     return notes
