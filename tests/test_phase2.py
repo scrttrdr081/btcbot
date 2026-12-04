@@ -84,6 +84,35 @@ def test_fair_value_skips_a_side_the_book_has_marked_dead():
     assert [item.outcome for item in live] == ["Up"]
 
 
+def test_fair_value_iterations_drop_one_bad_slice_each():
+    from btc_paper.strategies_phase2 import FairValueFloor30, FairValueNoChase, FairValueSides
+
+    cheap = view(
+        tte_seconds=80,
+        up=book("0.74", "0.78"),
+        down=book("0.20", "0.22"),
+        spot=Decimal("59000"),
+        spot_twap=Decimal("59000"),
+    )
+    parent = FairValue().decide(cheap)
+    assert parent and parent[0].outcome == "Down"
+    assert FairValueFloor30().decide(cheap) == []
+    assert FairValueSides().decide(cheap) == []
+
+    # Spot is far above the strike, so a Down buy would be chasing a lead.
+    chase = view(
+        duration="15m",
+        tte_seconds=200,
+        spot=Decimal("60600"),
+        spot_twap=Decimal("60600"),
+        up=book("0.70", "0.74"),
+        down=book("0.24", "0.26"),
+    )
+    chased = FairValue().decide(chase)
+    if chased and chased[0].outcome == "Down":
+        assert FairValueNoChase().decide(chase) == []
+
+
 def test_optimal2_trades_only_the_settled_winner_slices():
     from btc_paper.strategies_phase2 import Optimal215mDown, Optimal215mMakerDown, Optimal2NearStrike
 

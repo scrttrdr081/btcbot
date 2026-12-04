@@ -85,6 +85,9 @@ entirely below zero. It does not retire them itself.
 | --- | --- |
 | `reversal_scalp` | After a move that is large versus recent volatility in the first two minutes, buy the side offered at 5–10 cents and sell it into the bid at a take-profit (default 20 cents, or 2× entry) or in the last 25 seconds. This is the owner's discretionary rule. Thresholds are configurable. |
 | `fair_value` | A zero-drift model from spot, the published price to beat, time left, and short-term volatility. Buy when that probability beats the ask by 4 cents after the taker fee, and hold to resolution. The spot feed is not Chainlink, so the hurdle is there on purpose. |
+| `fair_value_floor30` | Fair value, but no ask under 30 cents. |
+| `fair_value_sides` | Fair value, only 15-minute Down and 5-minute Up. |
+| `fair_value_no_chase` | Fair value, skipping a side spot has already moved more than 5bp against. |
 | `optimal2-15m-down` | Fair value's buy, restricted to the settled winner: 15-minute Down, ask 30–60 cents, spot within 15bp of the strike. |
 | `optimal2-near-strike` | The two largest fair-value cells. 15-minute Down when spot is above the strike by less than 5bp, or 5-minute Up when spot is below it by less than 5bp. Ask 30–60 cents. |
 | `optimal2-15m-maker-down` | Maker quote's back-of-queue bid, 15-minute Down only, bid 30–60 cents. That side won about 65% of the settled maker fills. |

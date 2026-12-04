@@ -278,6 +278,79 @@ class FairValue:
         return [] if best is None else [best]
 
 
+class FairValueFloor30(FairValue):
+    """Fair value, but never buy an ask under 30 cents.
+
+    Inside the 157 settled fair-value markets, asks under 30 cents won 12%
+    and lost about $7.44 a trade. The rest of the rule is unchanged.
+    """
+
+    name = "fair_value_floor30"
+    label = "Fair value floor 30"
+    version = "1"
+    blurb = "Fair value, skipping any ask under 30 cents. Those entries won about 12%."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        kept = []
+        for intent in super().decide(view):
+            book = view.up if intent.outcome == "Up" else view.down
+            if book.ask is None or book.ask < Decimal("0.30"):
+                continue
+            kept.append(replace(intent, reason="floor30 " + intent.reason))
+        return kept
+
+
+class FairValueSides(FairValue):
+    """Fair value only on the two sides that have paid: 15m Down and 5m Up."""
+
+    name = "fair_value_sides"
+    label = "Fair value sides"
+    version = "1"
+    blurb = "Fair value, but only 15-minute Down and 5-minute Up. The other two side-window pairs have lost."
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        kept = []
+        for intent in super().decide(view):
+            allowed = (
+                (view.duration == "15m" and intent.outcome == "Down")
+                or (view.duration == "5m" and intent.outcome == "Up")
+            )
+            if not allowed:
+                continue
+            kept.append(replace(intent, reason="sides " + intent.reason))
+        return kept
+
+
+class FairValueNoChase(FairValue):
+    """Fair value, but do not buy a side spot has already left by more than 5bp."""
+
+    name = "fair_value_no_chase"
+    label = "Fair value no chase"
+    version = "1"
+    blurb = (
+        "Fair value, skipping a buy when spot is already more than 5bp "
+        "through the strike against that side."
+    )
+    thesis = blurb
+
+    def decide(self, view: MarketView) -> list[Intent]:
+        if view.spot is None or view.price_to_beat is None or view.price_to_beat <= 0:
+            return []
+        gap = (view.spot - view.price_to_beat) / view.price_to_beat
+        kept = []
+        for intent in super().decide(view):
+            chasing = (
+                (intent.outcome == "Down" and gap > Decimal("0.0005"))
+                or (intent.outcome == "Up" and gap < Decimal("-0.0005"))
+            )
+            if chasing:
+                continue
+            kept.append(replace(intent, reason="no-chase " + intent.reason))
+        return kept
+
+
 # Spot distance from the published price to beat. 5bp and 15bp are the cuts
 # in the settled fair-value book: fading a lead inside 5bp made the money,
 # and a lead already past 15bp lost.
