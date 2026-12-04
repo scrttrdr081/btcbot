@@ -86,6 +86,46 @@ def _loads(value: object, fallback):
     return value
 
 
+def clob_token_pair(raw: dict) -> tuple[str, str] | None:
+    """Up and Down CLOB token ids from a Gamma market, as decimal strings.
+
+    Gamma sends ``clobTokenIds`` as a JSON string. A float would already have
+    lost digits, so those values are ignored.
+    """
+    outcomes = _loads(raw.get("outcomes"), [])
+    tokens = _loads(raw.get("clobTokenIds"), [])
+    if not isinstance(tokens, list) or len(tokens) < 2:
+        return None
+    ids: list[str] = []
+    for token in tokens:
+        if isinstance(token, bool) or isinstance(token, float):
+            return None
+        if isinstance(token, int):
+            ids.append(str(token))
+        elif isinstance(token, str) and token.isdigit():
+            ids.append(token)
+        else:
+            return None
+    if not isinstance(outcomes, list):
+        outcomes = []
+    up_index = outcomes.index("Up") if "Up" in outcomes else 0
+    down_index = outcomes.index("Down") if "Down" in outcomes else 1
+    if max(up_index, down_index) >= len(ids):
+        return None
+    return ids[up_index], ids[down_index]
+
+
+def order_book_open(raw: dict) -> bool:
+    """True when Gamma still has a book we can request for this market."""
+    if not raw.get("enableOrderBook"):
+        return False
+    if raw.get("closed") or raw.get("resolutionStatus") == "resolved":
+        return False
+    if raw.get("acceptingOrders") is False:
+        return False
+    return clob_token_pair(raw) is not None
+
+
 @dataclass
 class TrackedMarket:
     condition_id: str
@@ -149,6 +189,7 @@ class Collector:
         self._tokens: tuple[str, ...] = ()
         self._ws_send = None
         self._stop = asyncio.Event()
+        self._live_books: set[str] = set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -191,6 +232,7 @@ class Collector:
             start = window_start(now, duration)
             for offset in (-step, 0, step):
                 slugs.append((duration, start + offset))
+        live: set[str] = set()
         for duration, start in slugs:
             slug = slug_for(duration, start)
             try:
@@ -201,7 +243,11 @@ class Collector:
             if response.status_code == 404:
                 continue
             response.raise_for_status()
-            self._ingest_event(response.json(), duration, start)
+            condition = self._ingest_event(response.json(), duration, start)
+            if condition:
+                live.add(condition)
+        self._live_books = live
+        self._drop_stale_book_tokens()
 
     async def resolve_closed(self) -> None:
         """Read winners for windows that already ended.
@@ -243,17 +289,16 @@ class Collector:
                 continue
             self._ingest_event(response.json(), row["duration"] or "5m", int(row["start_ts"] or 0))
 
-    def _ingest_event(self, event: dict, duration: str, fallback_start: int) -> None:
+    def _ingest_event(self, event: dict, duration: str, fallback_start: int) -> str | None:
         markets = event.get("markets") or []
         if not markets:
-            return
+            return None
         raw = markets[0]
+        pair = clob_token_pair(raw)
+        if pair is None:
+            return None
+        up_token, down_token = pair
         outcomes = _loads(raw.get("outcomes"), [])
-        tokens = _loads(raw.get("clobTokenIds"), [])
-        if len(tokens) < 2:
-            return
-        up_index = outcomes.index("Up") if "Up" in outcomes else 0
-        down_index = outcomes.index("Down") if "Down" in outcomes else 1
         schedule = raw.get("feeSchedule") or {}
         if isinstance(schedule, str):
             schedule = _loads(schedule, {})
@@ -270,7 +315,7 @@ class Collector:
         end_ts = fallback_start + WINDOWS[duration]
         condition = raw.get("conditionId") or raw.get("condition_id")
         if not condition:
-            return
+            return None
         existing = self.markets.get(condition)
         market = TrackedMarket(
             condition_id=condition,
@@ -278,8 +323,8 @@ class Collector:
             slug=raw.get("slug") or event.get("slug") or "",
             title=raw.get("question") or event.get("title") or "",
             duration=duration,
-            up_token=str(tokens[up_index]),
-            down_token=str(tokens[down_index]),
+            up_token=up_token,
+            down_token=down_token,
             start_ts=start_ts,
             end_ts=end_ts,
             tick=_dec(raw.get("orderPriceMinTickSize")) or Decimal("0.01"),
@@ -297,8 +342,28 @@ class Collector:
             book_ms=existing.book_ms if existing else 0,
         )
         self.markets[condition] = market
-        self.by_token[market.up_token] = (condition, "Up")
-        self.by_token[market.down_token] = (condition, "Down")
+        # Gamma can leave acceptingOrders true for a minute after the window
+        # ends. The CLOB book is already gone, and those token ids 404.
+        book_open = order_book_open(raw) and end_ts > time.time()
+        if book_open:
+            self.by_token[market.up_token] = (condition, "Up")
+            self.by_token[market.down_token] = (condition, "Down")
+        else:
+            self.by_token.pop(market.up_token, None)
+            self.by_token.pop(market.down_token, None)
+        self._tokens = tuple(self.by_token)
+        return condition if book_open else None
+
+    def _drop_stale_book_tokens(self) -> None:
+        """Keep book requests to the tokens Gamma just confirmed are open."""
+        current: dict[str, tuple[str, str]] = {}
+        for condition in self._live_books:
+            market = self.markets.get(condition)
+            if market is None:
+                continue
+            current[market.up_token] = (condition, "Up")
+            current[market.down_token] = (condition, "Down")
+        self.by_token = current
         self._tokens = tuple(self.by_token)
 
     async def _rest_books_loop(self) -> None:
@@ -321,11 +386,32 @@ class Collector:
         fresh = [m for m in self.markets.values() if now_ms - m.book_ms < 10_000]
         self.note("clob", "ok" if fresh else "stale", f"{len(fresh)} books under 10s")
 
+    def _book_slug(self, token: str) -> str:
+        found = self.by_token.get(token)
+        if not found:
+            return "-"
+        market = self.markets.get(found[0])
+        return market.slug if market and market.slug else "-"
+
     async def _fetch_book(self, token: str, now_ms: int) -> None:
-        response = await self._client.get(
-            f"{self.settings.clob_http_url}/book", params={"token_id": token}
-        )
+        slug = self._book_slug(token)
+        try:
+            response = await self._client.get(
+                f"{self.settings.clob_http_url}/book", params={"token_id": token}
+            )
+        except httpx.HTTPError as exc:
+            log.info("book request failed token_id=%s slug=%s error=%s", token, slug, exc)
+            return
+        if response.status_code == 404:
+            self.by_token.pop(token, None)
+            self._tokens = tuple(self.by_token)
+            log.info("book request failed status=404 token_id=%s slug=%s", token, slug)
+            return
         if response.status_code != 200:
+            log.info(
+                "book request failed status=%s token_id=%s slug=%s",
+                response.status_code, token, slug,
+            )
             return
         self.apply_book(token, response.json(), now_ms)
 
