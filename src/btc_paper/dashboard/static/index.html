@@ -95,6 +95,7 @@
   th:first-child, td.name { text-align: left; }
   td { padding: 10px 8px; border-top: 1px solid #20242e; vertical-align: middle; text-align: right; }
   td.name { text-align: left; }
+  td.entry { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .who-row { display: flex; gap: 10px; align-items: center; }
   .mark {
     width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none;
@@ -495,7 +496,7 @@ function patchLive(live) {
   const labels = {};
   (state.strategies || []).forEach((row) => { labels[row.strategy] = row.label; });
   slot.innerHTML = `<table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Live P&L</th></tr>
-    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td>${esc(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
+    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td class="entry">${price(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
     </table>`;
 }
 const START_BALANCE = 5000;
@@ -505,6 +506,11 @@ function accountPnl(live) {
   let total = 0;
   (state.strategies || []).forEach((row) => { total += shownPnl(row, live && live.marks); });
   return total;
+}
+function price(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return n.toFixed(3);
 }
 function dollars(value) {
   const n = Number(value);
