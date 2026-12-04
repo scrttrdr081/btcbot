@@ -450,16 +450,15 @@ def live_tick(db: Database, run_id: str = "live") -> dict:
     from btc_paper.clock import window_mst
     from btc_paper.dashboard.server import _leg_mark
 
-    now_s = now_ms / 1000
     totals: dict[str, Decimal] = {}
     trades = []
     for row in opens:
         window = windows.get(row["condition_id"])
-        if window and window["end_ts"] and int(window["end_ts"]) < now_s - 20:
-            continue
         mark = _leg_mark(row, books.get(row["condition_id"]))
         if mark is not None:
             totals[row["strategy"]] = totals.get(row["strategy"], Decimal("0")) + mark
+        # Keep the row until settlement writes it closed. The window clock
+        # can pass while the winner is still unpublished.
         if window and window["start_ts"] and window["end_ts"]:
             title = window_mst(window["start_ts"], window["end_ts"])
         else:
@@ -470,6 +469,7 @@ def live_tick(db: Database, run_id: str = "live") -> dict:
             "title": title,
             "outcome": row["outcome"],
             "entry": row["avg_price"],
+            "shares": float(Decimal(str(row["size"] or "0"))),
             "live_pnl": None if mark is None else float(mark),
         })
     return {

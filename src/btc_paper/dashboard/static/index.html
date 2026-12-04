@@ -495,8 +495,8 @@ function patchLive(live) {
   }
   const labels = {};
   (state.strategies || []).forEach((row) => { labels[row.strategy] = row.label; });
-  slot.innerHTML = `<table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Live P&L</th></tr>
-    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td class="entry">${entryPrice(trade.entry)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
+  slot.innerHTML = `<table><tr><th>Strategy</th><th>Market</th><th>Entry</th><th>Shares</th><th>Live P&L</th></tr>
+    ${trades.map((trade) => `<tr><td class="name">${esc(labels[trade.strategy] || trade.strategy)}</td><td>${esc(trade.duration)} ${esc(trade.title)} ${esc(trade.outcome)}</td><td class="entry">${entryPrice(trade.entry)}</td><td class="shares">${shareCount(trade.shares)}</td><td class="${cls(trade.live_pnl)}">${money(trade.live_pnl)}</td></tr>`).join("")}
     </table>`;
 }
 const START_BALANCE = 5000;
@@ -506,6 +506,11 @@ function accountPnl(live) {
   let total = 0;
   (state.strategies || []).forEach((row) => { total += shownPnl(row, live && live.marks); });
   return total;
+}
+function shareCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
 }
 function entryPrice(value) {
   const n = Number(value);

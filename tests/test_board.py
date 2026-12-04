@@ -126,4 +126,39 @@ def test_open_mark_is_on_the_tick_not_a_full_rank(tmp_path):
     # (0.55 - 0.40) * 10 - 0.10 = 1.40
     assert tick["marks"]["fair_value"] == float(Decimal("1.40000"))
     assert tick["trades"][0]["outcome"] == "Up"
+    assert tick["trades"][0]["shares"] == 10
     assert "expectancy" not in tick
+
+
+def test_open_position_stays_visible_after_the_window_clock(tmp_path):
+    db = Database(tmp_path / "paper.sqlite")
+    _seed(db)
+    now = int(time.time())
+    db.conn.execute(
+        "UPDATE markets SET start_ts=?, end_ts=? WHERE condition_id='c1'",
+        (now - 900, now - 120),
+    )
+    db.conn.execute(
+        """
+        INSERT INTO snapshots (ts_ms, condition_id, spot, up_bid, down_bid)
+        VALUES (?, 'c1', '60000', '0.40', '0.60')
+        """,
+        (int(time.time() * 1000),),
+    )
+    db.conn.execute(
+        """
+        INSERT INTO positions (
+          run_id, strategy, condition_id, duration, outcome, size, notional, fees,
+          avg_price, opened_ms, status
+        ) VALUES (
+          'live', 'fair_value', 'c1', '15m', 'Down', '14', '6', '0.10',
+          '0.43', ?, 'open'
+        )
+        """,
+        (int((now - 200) * 1000),),
+    )
+    db.conn.commit()
+    tick = live_tick(db)
+    assert len(tick["trades"]) == 1
+    assert tick["trades"][0]["shares"] == 14
+    assert tick["trades"][0]["outcome"] == "Down"

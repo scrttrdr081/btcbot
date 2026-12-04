@@ -411,10 +411,6 @@ def _open_trades(database: Database, run_id: str) -> list[dict]:
         if mark is not None:
             mark += Decimal(row.get("realized_pnl") or "0")
         window = windows.get(row["condition_id"])
-        # A window that has already ended is not a live trade, even if the
-        # result has not been written yet.
-        if window and window["end_ts"] and int(window["end_ts"]) < time.time() - 20:
-            continue
         if window and window["start_ts"] and window["end_ts"]:
             title = window_mst(window["start_ts"], window["end_ts"])
         else:
