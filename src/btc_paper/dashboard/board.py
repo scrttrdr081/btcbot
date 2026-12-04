@@ -373,7 +373,49 @@ def build_board(db: Database, run_id: str = "live") -> dict:
         },
         "timing_detail": detail,
         "iterations": iterations,
+        "latest": latest_settled(db, run_id),
     }
+
+
+def latest_settled(db: Database, run_id: str = "live") -> list[dict]:
+    """The newest settled 5-minute market and the newest settled 15-minute market."""
+    from btc_paper.clock import window_mst
+
+    found: dict[str, dict] = {}
+    for row in db.conn.execute(
+        """
+        SELECT condition_id, duration, start_ts, end_ts, winner
+        FROM markets
+        WHERE duration IN ('5m', '15m') AND winner IS NOT NULL AND winner != ''
+        ORDER BY end_ts DESC
+        """
+    ):
+        if row["duration"] in found:
+            continue
+        pnl_row = db.conn.execute(
+            """
+            SELECT
+              COALESCE(SUM(CAST(pnl AS REAL)), 0) AS pnl,
+              COALESCE(SUM(CAST(notional AS REAL)), 0) AS notional,
+              COALESCE(SUM(CAST(fees AS REAL)), 0) AS fees
+            FROM positions
+            WHERE run_id=? AND condition_id=? AND status IN ('settled', 'closed')
+              AND pnl IS NOT NULL
+            """,
+            (run_id, row["condition_id"]),
+        ).fetchone()
+        pnl = float(pnl_row["pnl"] or 0)
+        cost = float(pnl_row["notional"] or 0) + float(pnl_row["fees"] or 0)
+        found[row["duration"]] = {
+            "duration": row["duration"],
+            "window": window_mst(row["start_ts"], row["end_ts"]) if row["start_ts"] and row["end_ts"] else "",
+            "result": row["winner"],
+            "pnl": pnl,
+            "percent": None if cost <= 0 else pnl / cost,
+        }
+        if len(found) == 2:
+            break
+    return [found[key] for key in ("5m", "15m") if key in found]
 
 
 def _equity_curve(results: list, retired: set[str]) -> list[list[float]]:

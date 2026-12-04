@@ -521,6 +521,7 @@ def create_app(db: Database | None = None) -> FastAPI:
     @app.get("/expectancy", response_class=HTMLResponse)
     @app.get("/timing", response_class=HTMLResponse)
     @app.get("/iterations", response_class=HTMLResponse)
+    @app.get("/latest", response_class=HTMLResponse)
     @app.get("/s/{name}", response_class=HTMLResponse)
     @app.get("/approvals", response_class=HTMLResponse)
     @app.get("/research", response_class=HTMLResponse)

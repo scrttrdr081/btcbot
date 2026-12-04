@@ -1,7 +1,7 @@
 import time
 from decimal import Decimal
 
-from btc_paper.dashboard.board import build_board, live_tick, settlement_cursor
+from btc_paper.dashboard.board import build_board, latest_settled, live_tick, settlement_cursor
 from btc_paper.db import Database
 
 
@@ -128,6 +128,37 @@ def test_open_mark_is_on_the_tick_not_a_full_rank(tmp_path):
     assert tick["trades"][0]["outcome"] == "Up"
     assert tick["trades"][0]["shares"] == 10
     assert "expectancy" not in tick
+
+
+def test_latest_settled_is_one_row_per_duration(tmp_path):
+    db = Database(tmp_path / "paper.sqlite")
+    db.conn.execute(
+        """
+        INSERT INTO markets (
+          condition_id, duration, start_ts, end_ts, tick, min_size, fee_rate, fee_exponent, winner
+        ) VALUES
+          ('old5', '5m', 1000, 1300, '0.01', '5', '0.05', '1', 'Up'),
+          ('new5', '5m', 1600, 1900, '0.01', '5', '0.05', '1', 'Down'),
+          ('m15', '15m', 1000, 1900, '0.01', '5', '0.05', '1', 'Up')
+        """
+    )
+    db.conn.execute(
+        """
+        INSERT INTO positions (
+          run_id, strategy, condition_id, duration, outcome, size, notional, fees, pnl, status
+        ) VALUES ('live', 'fair_value', 'new5', '5m', 'Down', '10', '4', '0.20', '1.00', 'settled')
+        """
+    )
+    db.conn.commit()
+    rows = latest_settled(db)
+    assert [row["duration"] for row in rows] == ["5m", "15m"]
+    five = rows[0]
+    assert five["result"] == "Down"
+    assert five["pnl"] == 1
+    assert five["percent"] == 1 / 4.2
+    assert rows[1]["result"] == "Up"
+    assert rows[1]["pnl"] == 0
+    assert rows[1]["percent"] is None
 
 
 def test_open_position_drops_when_the_window_clock_ends(tmp_path):

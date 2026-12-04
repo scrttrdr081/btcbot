@@ -197,6 +197,7 @@ const ICONS = {
   expectancy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 16l5-5 3 3 7-8"/></svg>',
   timing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/></svg>',
   iterations: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12a8 8 0 0 1 14-5l2-2v6h-6"/><path d="M20 12a8 8 0 0 1-14 5l-2 2v-6h6"/></svg>',
+  latest: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5h14v14H5z"/><path d="M8 12h8M12 8v8"/></svg>',
 };
 const LINKS = [
   ["/overview", "Overview", "overview"],
@@ -204,6 +205,7 @@ const LINKS = [
   ["/expectancy", "Expectancy", "expectancy"],
   ["/timing", "Timing Analysis", "timing"],
   ["/iterations", "Iterations", "iterations"],
+  ["/latest", "Latest", "latest"],
 ];
 let state = null;
 
@@ -431,7 +433,21 @@ function iterations(data) {
     ${active.map(line).join("") || "<p>No iterations yet.</p>"}</div>
     ${gone.length ? `<div class="card"><h2>RETIRED ITERATIONS</h2>${gone.map(line).join("")}</div>` : ""}`;
 }
-const PAGES = { "/overview": overview, "/strategies": strategies, "/expectancy": expectancy, "/timing": timing, "/iterations": iterations };
+function latest(data) {
+  const rows = data.latest || [];
+  const body = rows.map((row) => `<tr>
+    <td class="name"><b>${esc(row.duration)}</b></td>
+    <td class="name">${esc(row.window)}</td>
+    <td>${esc(row.result)}</td>
+    <td class="${cls(row.pnl)}">${money(row.pnl)}</td>
+    <td class="${cls(row.percent)}">${row.percent == null ? "—" : (row.percent > 0 ? "+" : "") + (row.percent * 100).toFixed(1) + "%"}</td>
+  </tr>`).join("");
+  return `<div class="card"><h2>LATEST SETTLED MARKETS</h2><p class="sub">The most recent resolved 5-minute market and the most recent resolved 15-minute market. Paper P&amp;L is every strategy on that window. Percent is that P&amp;L divided by the cost, including fees.</p>
+    <table><tr><th>Market</th><th>Window</th><th>Result</th><th>Paper P&amp;L</th><th>Percent profit</th></tr>
+    ${body || `<tr><td class="name">No settled market yet.</td></tr>`}
+    </table></div>`;
+}
+const PAGES = { "/overview": overview, "/strategies": strategies, "/expectancy": expectancy, "/timing": timing, "/iterations": iterations, "/latest": latest };
 
 function paintNav() {
   const here = pathNow();
