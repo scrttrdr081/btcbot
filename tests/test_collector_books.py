@@ -79,3 +79,22 @@ def test_a_404_drops_the_token_and_logs_the_slug(caplog):
     assert "666" in collector.by_token
     assert "token_id=555" in caplog.text
     assert "slug=btc-updown-5m-100" in caplog.text
+    again = collector._ingest_event(
+        _market("555", "666", closed=False, accepting=True, status="active"), "5m", int(time.time()),
+    )
+    collector._live_books = {again}
+    collector._drop_stale_book_tokens()
+    assert "555" not in collector.by_token
+
+    calls = []
+
+    class Counting:
+        async def get(self, url, params=None):
+            calls.append(params["token_id"])
+            return Response()
+
+    collector._client = Counting()
+    collector.by_token["555"] = (live, "Up")
+    collector.markets[live].end_ts = int(time.time()) - 1
+    asyncio.run(collector.refresh_books_rest())
+    assert calls == []

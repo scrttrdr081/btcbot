@@ -150,6 +150,7 @@ class TrackedMarket:
     up: SideBook = field(default_factory=lambda: SideBook((), ()))
     down: SideBook = field(default_factory=lambda: SideBook((), ()))
     book_ms: int = 0
+    book_open: bool = False
 
 
 @dataclass
@@ -190,6 +191,7 @@ class Collector:
         self._ws_send = None
         self._stop = asyncio.Event()
         self._live_books: set[str] = set()
+        self._book_gone: set[str] = set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -340,31 +342,46 @@ class Collector:
             up=existing.up if existing else SideBook((), ()),
             down=existing.down if existing else SideBook((), ()),
             book_ms=existing.book_ms if existing else 0,
+            book_open=False,
         )
         self.markets[condition] = market
-        # Gamma can leave acceptingOrders true for a minute after the window
-        # ends. The CLOB book is already gone, and those token ids 404.
+        # Gamma can leave acceptingOrders true after the window ends. The
+        # CLOB book is already gone. A token that 404s stays gone.
         book_open = order_book_open(raw) and end_ts > time.time()
-        if book_open:
-            self.by_token[market.up_token] = (condition, "Up")
-            self.by_token[market.down_token] = (condition, "Down")
-        else:
-            self.by_token.pop(market.up_token, None)
-            self.by_token.pop(market.down_token, None)
+        market.book_open = book_open
+        for token, outcome in ((market.up_token, "Up"), (market.down_token, "Down")):
+            if book_open and token not in self._book_gone:
+                self.by_token[token] = (condition, outcome)
+            else:
+                self.by_token.pop(token, None)
         self._tokens = tuple(self.by_token)
         return condition if book_open else None
 
     def _drop_stale_book_tokens(self) -> None:
-        """Keep book requests to the tokens Gamma just confirmed are open."""
+        """Keep book requests to tokens Gamma just confirmed, minus any 404."""
         current: dict[str, tuple[str, str]] = {}
+        now = time.time()
         for condition in self._live_books:
             market = self.markets.get(condition)
-            if market is None:
+            if market is None or not market.book_open or market.closed or market.end_ts <= now:
                 continue
-            current[market.up_token] = (condition, "Up")
-            current[market.down_token] = (condition, "Down")
+            for token, outcome in ((market.up_token, "Up"), (market.down_token, "Down")):
+                if token in self._book_gone:
+                    continue
+                current[token] = (condition, outcome)
         self.by_token = current
         self._tokens = tuple(self.by_token)
+
+    def _token_active(self, token: str, now: float) -> bool:
+        if token in self._book_gone:
+            return False
+        found = self.by_token.get(token)
+        if not found:
+            return False
+        market = self.markets.get(found[0])
+        if market is None or not market.book_open or market.closed or market.end_ts <= now:
+            return False
+        return True
 
     async def _rest_books_loop(self) -> None:
         while not self._stop.is_set():
@@ -376,11 +393,15 @@ class Collector:
             await asyncio.sleep(2)
 
     async def refresh_books_rest(self) -> None:
-        now_ms = int(time.time() * 1000)
+        now = time.time()
+        now_ms = int(now * 1000)
         tasks = []
-        tokens = list(self.by_token)
-        for token in tokens:
+        for token in list(self.by_token):
+            if not self._token_active(token, now):
+                self.by_token.pop(token, None)
+                continue
             tasks.append(self._fetch_book(token, now_ms))
+        self._tokens = tuple(self.by_token)
         if tasks:
             await asyncio.gather(*tasks)
         fresh = [m for m in self.markets.values() if now_ms - m.book_ms < 10_000]
@@ -403,6 +424,7 @@ class Collector:
             log.info("book request failed token_id=%s slug=%s error=%s", token, slug, exc)
             return
         if response.status_code == 404:
+            self._book_gone.add(token)
             self.by_token.pop(token, None)
             self._tokens = tuple(self.by_token)
             log.info("book request failed status=404 token_id=%s slug=%s", token, slug)
